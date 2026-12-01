@@ -1,0 +1,8 @@
+﻿{
+  "rewrites": [
+    {
+      "source": "/api/bff/(.*)",
+      "destination": "https://customer-support-resolution-agent-kmr7.onrender.com/api/bff/$1"
+    }
+  ]
+}
