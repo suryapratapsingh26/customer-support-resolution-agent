@@ -3,7 +3,7 @@ import { setCsrfToken } from '../api/client'
 import { supportApi } from '../api/support'
 import type { AuthStatus } from '../types'
 
-interface AuthValue { status: AuthStatus | null; loading: boolean; error: string; refresh: () => Promise<void>; logout: () => Promise<void>; login: () => void }
+interface AuthValue { status: AuthStatus | null; loading: boolean; error: string; refresh: () => Promise<void>; logout: () => Promise<void>; login: (email: string, password: string) => Promise<void> }
 const AuthContext = createContext<AuthValue | null>(null)
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -22,10 +22,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
   useEffect(() => { void refresh() }, [])
   const logout = async () => {
-    await supportApi.logout()
-    setCsrfToken(undefined); setStatus({ authenticated: false, user: null, permissions: { reviewer: false, agent: false } })
+    setError('')
+    try {
+      await supportApi.logout()
+      setCsrfToken(undefined); setStatus({ authenticated: false, user: null, permissions: { reviewer: false, agent: false } })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sign out could not be completed.')
+    }
   }
-  const login = () => { window.location.assign('/api/bff/auth/login') }
+  const login = async (email: string, password: string) => {
+    setLoading(true); setError('')
+    try {
+      const result = await supportApi.login(email, password)
+      setStatus(result); setCsrfToken(result.csrf_token)
+    } catch (err) {
+      setStatus({ authenticated: false, user: null, permissions: { reviewer: false, agent: false } })
+      setCsrfToken(undefined)
+      setError(err instanceof Error ? err.message : 'Sign-in could not be completed.')
+    } finally { setLoading(false) }
+  }
   return <AuthContext.Provider value={{ status, loading, error, refresh, logout, login }}>{children}</AuthContext.Provider>
 }
 

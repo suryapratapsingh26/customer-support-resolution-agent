@@ -9,11 +9,6 @@ def _production_settings(**overrides):
     values = {
         "environment": "production",
         "database_url": "postgresql+psycopg://support:password@postgres:5432/support",
-        "oidc_issuer": "https://id.example.test",
-        "oidc_audience": "support-dashboard",
-        "oidc_client_id": "support-dashboard",
-        "oidc_client_secret": "f" * 40,
-        "oidc_redirect_uri": "https://support.example.test/api/bff/auth/callback",
         "backend_service_api_key": "a" * 40,
         "agent_api_key": "b" * 40,
         "agent_customer_token_secret": "c" * 40,
@@ -35,16 +30,12 @@ def test_production_configuration_accepts_complete_secure_setup():
 
 @pytest.mark.parametrize("override,expected", [
     ({"bff_session_cookie_secure": False}, "BFF_SESSION_COOKIE_SECURE"),
-    ({"oidc_redirect_uri": "http://support.example.test/api/bff/auth/callback"}, "OIDC_REDIRECT_URI"),
     ({"bff_trusted_origins": ["http://support.example.test"]}, "BFF_TRUSTED_ORIGINS"),
     ({"agent_api_key": "short"}, "AGENT_API_KEY"),
     ({"approval_api_key": "e" * 40}, "must differ"),
     ({"approval_request_actor_id": "refund-reviewer"}, "identities must differ"),
     ({"agent_api_key": "a" * 40}, "credentials and signing secrets must be distinct"),
     ({"llm_base_url": "http://llm.example.test/v1"}, "LLM_BASE_URL"),
-    ({"oidc_allowed_algorithms": ["HS256"]}, "asymmetric signing algorithms"),
-    ({"oidc_backchannel_base_url": "http://keycloak:8080"}, "OIDC_BACKCHANNEL_BASE_URL"),
-    ({"oidc_roles_claim": ""}, "claim names are required"),
     ({"database_url": "sqlite:///prod.db"}, "DATABASE_URL"),
 ])
 def test_production_configuration_rejects_missing_or_insecure_settings(override, expected):
@@ -54,6 +45,14 @@ def test_production_configuration_rejects_missing_or_insecure_settings(override,
 
 def test_development_configuration_keeps_local_http_defaults():
     Settings(environment="development", database_url="sqlite:///local.db").validate_runtime()
+
+
+def test_render_postgres_urls_use_the_psycopg_driver():
+    settings = Settings(
+        environment="production",
+        database_url="postgresql://support:password@postgres:5432/support",
+    )
+    assert settings.database_url == "postgresql+psycopg://support:password@postgres:5432/support"
 
 
 def test_readiness_returns_generic_unavailable_response_when_database_fails(monkeypatch):

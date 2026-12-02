@@ -19,13 +19,19 @@ export class ApiClient {
     return this.request<T>(path, { method: 'POST', body: JSON.stringify(body) })
   }
 
-  private async request<T>(path: string, init: RequestInit): Promise<T> {
+  async postUnauthenticated<T>(path: string, body: unknown): Promise<T> {
+    return this.request<T>(path, { method: 'POST', body: JSON.stringify(body) }, false, false)
+  }
+
+  private async request<T>(
+    path: string, init: RequestInit, requireCsrf = true, sanitizeAuthErrors = true,
+  ): Promise<T> {
     const controller = new AbortController()
     const timeout = window.setTimeout(() => controller.abort(), 60_000)
     try {
       const headers = new Headers(init.headers)
       headers.set('Content-Type', 'application/json')
-      if (init.method !== 'GET') {
+      if (init.method !== 'GET' && requireCsrf) {
         if (!csrfToken) throw new ApiError('Your session needs to be refreshed before this action.')
         headers.set('X-CSRF-Token', csrfToken)
       }
@@ -45,7 +51,7 @@ export class ApiClient {
         const executionId = payload?.detail && typeof payload.detail === 'object' && 'execution_id' in payload.detail && typeof payload.detail.execution_id === 'number'
           ? payload.detail.execution_id
           : undefined
-        const message = response.status === 401 || response.status === 403
+        const message = sanitizeAuthErrors && (response.status === 401 || response.status === 403)
           ? 'Your access has expired or does not include this operation. Sign in again or contact an administrator.'
           : detail || `Request failed (${response.status}).`
         throw new ApiError(message, response.status, executionId)

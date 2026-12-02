@@ -152,22 +152,37 @@ def get_refund_approval(db: Session, approval_id: int) -> RefundApproval:
     return approval
 
 
-def list_pending_refund_approvals(db: Session) -> list[RefundApproval]:
+def list_pending_refund_approvals(
+    db: Session, *, customer_ids: list[int] | None = None,
+) -> list[RefundApproval]:
+    statement = select(RefundApproval).join(
+        Ticket, Ticket.id == RefundApproval.ticket_id,
+    ).where(RefundApproval.status == "pending")
+    if customer_ids is not None:
+        if not customer_ids:
+            return []
+        statement = statement.where(Ticket.customer_id.in_(customer_ids))
     approvals = list(db.scalars(
-        select(RefundApproval).where(RefundApproval.status == "pending")
-        .order_by(RefundApproval.created_at, RefundApproval.id)
+        statement.order_by(RefundApproval.created_at, RefundApproval.id)
     ).all())
     for approval in approvals:
         _validate_links(db, approval.ticket_id, approval.order_id, approval.payment_id)
     return approvals
 
 
-def list_refund_approvals(db: Session, *, customer_id: int | None = None) -> list[RefundApproval]:
+def list_refund_approvals(
+    db: Session, *, customer_id: int | None = None,
+    customer_ids: list[int] | None = None,
+) -> list[RefundApproval]:
     statement = select(RefundApproval).join(
         Ticket, Ticket.id == RefundApproval.ticket_id,
     )
     if customer_id is not None:
         statement = statement.where(Ticket.customer_id == customer_id)
+    if customer_ids is not None:
+        if not customer_ids:
+            return []
+        statement = statement.where(Ticket.customer_id.in_(customer_ids))
     approvals = list(db.scalars(
         statement.order_by(RefundApproval.created_at.desc(), RefundApproval.id.desc())
     ).all())

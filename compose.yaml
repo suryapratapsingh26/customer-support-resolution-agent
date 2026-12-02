@@ -63,18 +63,6 @@ services:
       APPROVAL_REQUEST_ACTOR_ID: ${APPROVAL_REQUEST_ACTOR_ID:-}
       AGENT_API_KEY: ${AGENT_API_KEY:-}
       AGENT_CUSTOMER_TOKEN_SECRET: ${AGENT_CUSTOMER_TOKEN_SECRET:-}
-      OIDC_ISSUER: ${OIDC_ISSUER:-}
-      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
-      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
-      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
-      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-http://localhost:8080/api/bff/auth/callback}
-      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
-      OIDC_BACKCHANNEL_BASE_URL: ${OIDC_BACKCHANNEL_BASE_URL:-}
-      OIDC_ALLOWED_ALGORITHMS: '${OIDC_ALLOWED_ALGORITHMS:-["RS256"]}'
-      OIDC_ROLES_CLAIM: ${OIDC_ROLES_CLAIM:-roles}
-      OIDC_CUSTOMER_IDS_CLAIM: ${OIDC_CUSTOMER_IDS_CLAIM:-customer_ids}
-      OIDC_REVIEWER_ROLE: ${OIDC_REVIEWER_ROLE:-support_reviewer}
-      OIDC_AGENT_ROLE: ${OIDC_AGENT_ROLE:-support_agent}
       BFF_SESSION_COOKIE_NAME: ${BFF_SESSION_COOKIE_NAME:-support_session}
       BFF_SESSION_TTL_SECONDS: ${BFF_SESSION_TTL_SECONDS:-28800}
       BFF_TRUSTED_ORIGINS: '${BFF_TRUSTED_ORIGINS:-["http://localhost:8080"]}'
@@ -110,34 +98,6 @@ services:
     networks: [frontend_backend]
     restart: unless-stopped
 
-  keycloak:
-    profiles: [local-oidc]
-    build:
-      context: ./deploy/keycloak
-      dockerfile: Dockerfile
-    environment:
-      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME:-}
-      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:-}
-      KC_HOSTNAME: ${OIDC_ISSUER_BASE_URL:-http://localhost:8081}
-      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
-      KC_HTTP_ENABLED: "true"
-      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
-      OIDC_DEV_AGENT_PASSWORD: ${OIDC_DEV_AGENT_PASSWORD:-}
-      OIDC_DEV_REVIEWER_PASSWORD: ${OIDC_DEV_REVIEWER_PASSWORD:-}
-      OIDC_DEV_CUSTOMER_IDS: ${OIDC_DEV_CUSTOMER_IDS:-1,2,3}
-    ports:
-      - "127.0.0.1:${KEYCLOAK_PORT:-8081}:8080"
-    volumes:
-      - keycloak_data:/opt/keycloak/data/h2
-    networks: [frontend_backend]
-    healthcheck:
-      test: ["CMD-SHELL", "test -f /tmp/local-oidc-configured && kill -0 \"$$(cat /tmp/keycloak.pid)\""]
-      interval: 5s
-      timeout: 3s
-      retries: 30
-      start_period: 90s
-    restart: unless-stopped
-
 networks:
   frontend_backend:
     driver: bridge
@@ -149,4 +109,3 @@ volumes:
   postgres_data:
   knowledge_data:
   model_cache:
-  keycloak_data:

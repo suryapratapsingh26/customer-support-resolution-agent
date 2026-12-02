@@ -2,15 +2,24 @@
 from datetime import datetime, timezone
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
-from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth.agent import create_customer_scope_token
-from app.auth.oidc import OIDCError, begin_login, complete_login, cookie_options, session_from_request
+from app.auth.passwords import dummy_password_hash, normalize_email, verify_password
+from app.auth.sessions import (
+    AuthenticatedUser,
+    create_session,
+    session_from_request,
+    set_session_cookie,
+)
+from app.schemas.customer import CustomerResponse
+from app.schemas.order import OrderResponse
+from app.schemas.ticket import TicketResponse
 from app.config import settings
-from app.db.models import BFFSession, Customer, Ticket
+from app.db.models import Customer, RefundApproval, Ticket, User
 from app.db.session import get_db
+from app.schemas.auth import LoginRequest
 from app.schemas.agent import (
     AgentConversation, AgentExecutionResponse,
     AgentExecutionResume, AgentMessageCreate, AgentMessageResult, AgentSessionCreate,
@@ -37,23 +46,42 @@ from mock_services.shipping.service import get_shipments_by_order_id
 router = APIRouter(prefix="/api/bff", tags=["Dashboard BFF"])
 
 
-def require_user(request: Request, db: Session = Depends(get_db)) -> BFFSession:
+def require_user(request: Request, db: Session = Depends(get_db)) -> AuthenticatedUser:
     session = session_from_request(request, db)
     if session is None:
         raise HTTPException(status_code=401, detail="Sign-in required.")
     return session
 
 
-def require_reviewer(session: BFFSession = Depends(require_user)) -> BFFSession:
-    if settings.oidc_reviewer_role not in session.roles:
+def _is_reviewer(session: AuthenticatedUser) -> bool:
+    return session.role in {"admin", "support_reviewer"}
+
+
+def _is_agent(session: AuthenticatedUser) -> bool:
+    return session.role in {"admin", "support_agent"}
+
+
+def _require_agent(session: AuthenticatedUser) -> None:
+    if not _is_agent(session):
+        raise HTTPException(status_code=403, detail="Support agent access required.")
+
+
+def require_reviewer(session: AuthenticatedUser = Depends(require_user)) -> AuthenticatedUser:
+    if not _is_reviewer(session):
         raise HTTPException(status_code=403, detail="Reviewer access required.")
     return session
 
 
-def _customer(session: BFFSession, customer_id: int) -> int:
-    if customer_id not in session.customer_ids:
+def _customer(session: AuthenticatedUser, customer_id: int) -> int:
+    if session.role != "admin" and customer_id not in session.customer_ids:
         raise HTTPException(status_code=404, detail="Resource not found.")
     return customer_id
+
+
+def _customer_filter(session: AuthenticatedUser) -> list[int] | None:
+    if session.role == "admin":
+        return None
+    return sorted(session.customer_ids)
 
 
 def _origin(request: Request) -> None:
@@ -65,8 +93,8 @@ def _origin(request: Request) -> None:
 def require_csrf(
     request: Request,
     x_csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
-    session: BFFSession = Depends(require_user),
-) -> BFFSession:
+    session: AuthenticatedUser = Depends(require_user),
+) -> AuthenticatedUser:
     import secrets
 
     _origin(request)
@@ -100,12 +128,22 @@ async def _agent_call(request: Request, customer_id: int, method: str, path: str
     return result.json()
 
 
-def _ticket(db: Session, session: BFFSession, ticket_id: int, customer_id: int) -> Ticket:
+def _ticket(db: Session, session: AuthenticatedUser, ticket_id: int, customer_id: int) -> Ticket:
     _customer(session, customer_id)
     ticket = ticket_service.get_ticket(db, ticket_id)
     if ticket is None or ticket.customer_id != customer_id:
         raise HTTPException(status_code=404, detail="Resource not found.")
     return ticket
+
+
+def _approval_for_user(db: Session, session: AuthenticatedUser, approval_id: int) -> RefundApproval:
+    approval = db.get(RefundApproval, approval_id)
+    ticket = db.get(Ticket, approval.ticket_id) if approval is not None else None
+    if approval is None or ticket is None:
+        raise HTTPException(status_code=404, detail="Resource not found.")
+    if session.role != "admin" and ticket.customer_id not in session.customer_ids:
+        raise HTTPException(status_code=404, detail="Resource not found.")
+    return approval
 
 
 @router.get("/auth/status")
@@ -114,55 +152,54 @@ def auth_status(request: Request, db: Session = Depends(get_db)):
     if session is None:
         return {"authenticated": False, "user": None,
                 "permissions": {"reviewer": False, "agent": False}}
+    return _auth_payload(session)
+
+
+def _auth_payload(session: AuthenticatedUser) -> dict:
     return {
         "authenticated": True,
-        "user": {"subject": session.subject, "name": session.display_name, "email": session.email},
+        "user": {
+            "subject": session.subject,
+            "name": session.user.display_name,
+            "email": session.user.email,
+            "role": session.role,
+        },
         "permissions": {
-            "reviewer": settings.oidc_reviewer_role in session.roles,
-            "agent": settings.oidc_agent_role in session.roles,
+            "reviewer": _is_reviewer(session),
+            "agent": _is_agent(session),
         },
         "csrf_token": session.csrf_token,
         "expires_at": session.expires_at,
     }
 
 
-@router.get("/auth/login")
-async def login(db: Session = Depends(get_db)):
+@router.post("/auth/login")
+def login(
+    body: LoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    _origin(request)
     try:
-        location, browser_binding = await begin_login(db)
-        response = RedirectResponse(location, status_code=303)
-        response.set_cookie(
-            key="bff_oidc_binding", value=browser_binding, httponly=True,
-            secure=settings.bff_session_cookie_secure, samesite="lax", path="/api/bff/auth/callback",
-            max_age=300,
-        )
-        return response
-    except HTTPException:
-        raise
-    except OIDCError as exc:
-        raise HTTPException(status_code=503, detail="Sign-in is temporarily unavailable.") from exc
-
-
-@router.get("/auth/callback")
-async def callback(request: Request, code: str | None = None, state: str | None = None, error: str | None = None,
-                   db: Session = Depends(get_db)):
-    if error or not code or not state:
-        raise HTTPException(status_code=401, detail="Sign-in could not be completed.")
-    try:
-        _, raw_session = await complete_login(db, code, state, request.cookies.get("bff_oidc_binding"))
-    except OIDCError as exc:
-        raise HTTPException(status_code=401, detail="Sign-in could not be completed.") from exc
-    response = RedirectResponse("/", status_code=303)
-    response.set_cookie(value=raw_session, **cookie_options())
-    response.delete_cookie("bff_oidc_binding", path="/api/bff/auth/callback",
-                           httponly=True, secure=settings.bff_session_cookie_secure, samesite="lax")
-    return response
+        email = normalize_email(body.email)
+    except ValueError:
+        email = ""
+    user = db.scalar(select(User).where(User.email == email)) if email else None
+    valid_password = verify_password(
+        body.password, user.password_hash if user is not None else dummy_password_hash()
+    )
+    if user is None or not user.is_active or not valid_password:
+        raise HTTPException(status_code=401, detail="Email or password is incorrect.")
+    auth_session, raw_token = create_session(db, user)
+    identity = AuthenticatedUser(user, auth_session)
+    set_session_cookie(response, raw_token)
+    return _auth_payload(identity)
 
 
 @router.post("/auth/logout")
-def logout(request: Request,
-           session: BFFSession = Depends(require_csrf), db: Session = Depends(get_db)):
-    db.delete(session)
+def logout(session: AuthenticatedUser = Depends(require_csrf), db: Session = Depends(get_db)):
+    db.delete(session.auth_session)
     db.commit()
     result = Response(status_code=204)
     result.delete_cookie(settings.bff_session_cookie_name, path="/", httponly=True,
@@ -171,15 +208,19 @@ def logout(request: Request,
 
 
 @router.get("/customers")
-def customers(session: BFFSession = Depends(require_user), db: Session = Depends(get_db)):
-    if not session.customer_ids:
-        return []
-    rows = db.scalars(select(Customer).where(Customer.id.in_(session.customer_ids)).order_by(Customer.name)).all()
+def customers(session: AuthenticatedUser = Depends(require_user), db: Session = Depends(get_db)):
+    customer_ids = _customer_filter(session)
+    statement = select(Customer).order_by(Customer.name)
+    if customer_ids is not None:
+        if not customer_ids:
+            return []
+        statement = statement.where(Customer.id.in_(customer_ids))
+    rows = db.scalars(statement).all()
     return [{"id": row.id, "name": row.name, "email": row.email} for row in rows]
 
 
 @router.get("/customers/{customer_id}")
-def customer(customer_id: int, session: BFFSession = Depends(require_user), db: Session = Depends(get_db)):
+def customer(customer_id: int, session: AuthenticatedUser = Depends(require_user), db: Session = Depends(get_db)):
     _customer(session, customer_id)
     row = customer_service.get_customer(db, customer_id)
     if row is None:
@@ -188,7 +229,7 @@ def customer(customer_id: int, session: BFFSession = Depends(require_user), db: 
 
 
 @router.get("/tickets/customer/{customer_id}")
-def tickets(customer_id: int, session: BFFSession = Depends(require_user), db: Session = Depends(get_db)):
+def tickets(customer_id: int, session: AuthenticatedUser = Depends(require_user), db: Session = Depends(get_db)):
     _customer(session, customer_id)
     rows = ticket_service.get_customer_tickets(db, customer_id)
     return [{"id": r.id, "customer_id": r.customer_id, "order_id": r.order_id,
@@ -196,7 +237,7 @@ def tickets(customer_id: int, session: BFFSession = Depends(require_user), db: S
 
 
 @router.get("/customers/{customer_id}/tickets/{ticket_id}")
-def ticket(customer_id: int, ticket_id: int, session: BFFSession = Depends(require_user), db: Session = Depends(get_db)):
+def ticket(customer_id: int, ticket_id: int, session: AuthenticatedUser = Depends(require_user), db: Session = Depends(get_db)):
     row = _ticket(db, session, ticket_id, customer_id)
     return {"id": row.id, "customer_id": row.customer_id, "order_id": row.order_id,
             "subject": row.subject, "description": row.description, "status": row.status}
@@ -204,9 +245,11 @@ def ticket(customer_id: int, ticket_id: int, session: BFFSession = Depends(requi
 
 @router.get("/customers/{customer_id}/tickets/{ticket_id}/context", response_model=TicketContext)
 def ticket_context(customer_id: int, ticket_id: int,
-                   session: BFFSession = Depends(require_user), db: Session = Depends(get_db)):
+                   session: AuthenticatedUser = Depends(require_user), db: Session = Depends(get_db)):
     row = _ticket(db, session, ticket_id, customer_id)
     customer_row = customer_service.get_customer(db, customer_id)
+    if customer_row is None:
+        raise HTTPException(status_code=404, detail="Resource not found.")
     order_row = None
     payments = []
     shipments = []
@@ -233,13 +276,15 @@ def ticket_context(customer_id: int, ticket_id: int,
             shipped_at=shipment.shipped_at, delivered_at=shipment.delivered_at,
         ) for shipment in get_shipments_by_order_id(db, row.order_id)]
     return TicketContext(
-        customer=customer_row, ticket=row, order=order_row,
+        customer=CustomerResponse.model_validate(customer_row),
+        ticket=TicketResponse.model_validate(row),
+        order=OrderResponse.model_validate(order_row) if order_row is not None else None,
         payments=payments, shipments=shipments,
     )
 
 
 @router.get("/orders/customer/{customer_id}")
-def orders(customer_id: int, session: BFFSession = Depends(require_user), db: Session = Depends(get_db)):
+def orders(customer_id: int, session: AuthenticatedUser = Depends(require_user), db: Session = Depends(get_db)):
     _customer(session, customer_id)
     rows = order_service.get_customer_orders(db, customer_id)
     return [{"id": r.id, "customer_id": r.customer_id, "status": r.status,
@@ -248,7 +293,7 @@ def orders(customer_id: int, session: BFFSession = Depends(require_user), db: Se
 
 
 @router.get("/customers/{customer_id}/orders/{order_id}")
-def order(customer_id: int, order_id: int, session: BFFSession = Depends(require_user), db: Session = Depends(get_db)):
+def order(customer_id: int, order_id: int, session: AuthenticatedUser = Depends(require_user), db: Session = Depends(get_db)):
     _customer(session, customer_id)
     row = order_service.get_order(db, order_id)
     if row is None or row.customer_id != customer_id:
@@ -260,8 +305,9 @@ def order(customer_id: int, order_id: int, session: BFFSession = Depends(require
 
 @router.post("/customers/{customer_id}/tickets/{ticket_id}/agent-sessions", response_model=AgentSessionResponse, status_code=201)
 async def create_agent_session(customer_id: int, ticket_id: int, body: AgentSessionCreate,
-                               request: Request, session: BFFSession = Depends(require_csrf),
+                               request: Request, session: AuthenticatedUser = Depends(require_csrf),
                                db: Session = Depends(get_db)):
+    _require_agent(session)
     _ticket(db, session, ticket_id, customer_id)
     return await _agent_call(request, customer_id, "POST",
                              f"/customers/{customer_id}/tickets/{ticket_id}/agent-sessions", body.model_dump())
@@ -270,10 +316,9 @@ async def create_agent_session(customer_id: int, ticket_id: int, body: AgentSess
 @router.post("/customers/{customer_id}/tickets/{ticket_id}/refund-approvals",
              response_model=RefundApprovalResponse, status_code=201)
 def create_customer_refund_approval(customer_id: int, ticket_id: int, body: RefundApprovalCreate,
-                                    session: BFFSession = Depends(require_csrf),
+                                    session: AuthenticatedUser = Depends(require_csrf),
                                     db: Session = Depends(get_db)):
-    if settings.oidc_agent_role not in session.roles:
-        raise HTTPException(status_code=403, detail="Support agent access required.")
+    _require_agent(session)
     row = _ticket(db, session, ticket_id, customer_id)
     if row.order_id is None or row.order_id != body.order_id:
         raise HTTPException(status_code=404, detail="Resource not found.")
@@ -294,21 +339,24 @@ def create_customer_refund_approval(customer_id: int, ticket_id: int, body: Refu
 
 @router.get("/customers/{customer_id}/agent-sessions/{session_id}", response_model=AgentSessionStatus)
 async def agent_session(customer_id: int, session_id: int, request: Request,
-                        session: BFFSession = Depends(require_user)):
+                        session: AuthenticatedUser = Depends(require_user)):
+    _require_agent(session)
     _customer(session, customer_id)
     return await _agent_call(request, customer_id, "GET", f"/customers/{customer_id}/agent-sessions/{session_id}")
 
 
 @router.get("/customers/{customer_id}/agent-sessions/{session_id}/messages", response_model=AgentConversation)
 async def agent_messages(customer_id: int, session_id: int, request: Request,
-                         session: BFFSession = Depends(require_user)):
+                         session: AuthenticatedUser = Depends(require_user)):
+    _require_agent(session)
     _customer(session, customer_id)
     return await _agent_call(request, customer_id, "GET", f"/customers/{customer_id}/agent-sessions/{session_id}/messages")
 
 
 @router.post("/customers/{customer_id}/agent-sessions/{session_id}/messages", response_model=AgentMessageResult)
 async def send_agent_message(customer_id: int, session_id: int, body: AgentMessageCreate,
-                             request: Request, session: BFFSession = Depends(require_csrf)):
+                             request: Request, session: AuthenticatedUser = Depends(require_csrf)):
+    _require_agent(session)
     _customer(session, customer_id)
     return await _agent_call(request, customer_id, "POST",
                              f"/customers/{customer_id}/agent-sessions/{session_id}/messages", body.model_dump())
@@ -316,33 +364,39 @@ async def send_agent_message(customer_id: int, session_id: int, body: AgentMessa
 
 @router.get("/customers/{customer_id}/agent-executions/{execution_id}", response_model=AgentExecutionResponse)
 async def agent_execution(customer_id: int, execution_id: int, request: Request,
-                          session: BFFSession = Depends(require_user)):
+                          session: AuthenticatedUser = Depends(require_user)):
+    _require_agent(session)
     _customer(session, customer_id)
     return await _agent_call(request, customer_id, "GET", f"/customers/{customer_id}/agent-executions/{execution_id}")
 
 
 @router.get("/customers/{customer_id}/tickets/{ticket_id}/agent-executions", response_model=list[AgentExecutionResponse])
 async def ticket_executions(customer_id: int, ticket_id: int, request: Request,
-                            session: BFFSession = Depends(require_user), db: Session = Depends(get_db)):
+                            session: AuthenticatedUser = Depends(require_user), db: Session = Depends(get_db)):
+    _require_agent(session)
     _ticket(db, session, ticket_id, customer_id)
     return await _agent_call(request, customer_id, "GET", f"/customers/{customer_id}/tickets/{ticket_id}/agent-executions")
 
 
 @router.post("/customers/{customer_id}/agent-executions/{execution_id}/cancel", response_model=AgentExecutionResponse)
 async def cancel_execution(customer_id: int, execution_id: int, request: Request,
-                           session: BFFSession = Depends(require_csrf)):
+                           session: AuthenticatedUser = Depends(require_csrf)):
+    _require_agent(session)
     _customer(session, customer_id)
     return await _agent_call(request, customer_id, "POST", f"/customers/{customer_id}/agent-executions/{execution_id}/cancel", {})
 
 
 @router.post("/agent-executions/{execution_id}/resume", response_model=AgentExecutionResponse)
 def resume_agent_execution(execution_id: int, body: AgentExecutionResume,
-                           session: BFFSession = Depends(require_csrf),
+                           session: AuthenticatedUser = Depends(require_csrf),
                            db: Session = Depends(get_db)):
-    if settings.oidc_reviewer_role not in session.roles:
+    if not _is_reviewer(session):
         raise HTTPException(status_code=403, detail="Reviewer access required.")
     try:
+        _approval_for_user(db, session, body.approval_id)
         return agent_api.resume_execution_after_approval(db, execution_id, body.approval_id)
+    except HTTPException:
+        raise
     except agent_api.AgentNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Resource not found.") from exc
     except agent_api.AgentConflictError as exc:
@@ -354,9 +408,12 @@ def resume_agent_execution(execution_id: int, body: AgentExecutionResume,
 
 
 @router.get("/refund-approvals/pending", response_model=list[RefundApprovalResponse])
-def pending_approvals(session: BFFSession = Depends(require_reviewer), db: Session = Depends(get_db)):
+def pending_approvals(session: AuthenticatedUser = Depends(require_reviewer), db: Session = Depends(get_db)):
     try:
-        return refund_approvals.list_pending_refund_approvals(db)
+        customer_ids = _customer_filter(session)
+        if customer_ids == []:
+            return []
+        return refund_approvals.list_pending_refund_approvals(db, customer_ids=customer_ids)
     except refund_approvals.ApprovalError as exc:
         raise HTTPException(status_code=503, detail="Approval queue is unavailable.") from exc
 
@@ -382,7 +439,7 @@ def _approval_history_response(db: Session, item) -> RefundApprovalHistoryRespon
 @router.get("/customers/{customer_id}/refund-approvals",
             response_model=list[RefundApprovalHistoryResponse])
 def customer_refund_approvals(customer_id: int,
-                              session: BFFSession = Depends(require_user),
+                              session: AuthenticatedUser = Depends(require_user),
                               db: Session = Depends(get_db)):
     _customer(session, customer_id)
     try:
@@ -393,17 +450,21 @@ def customer_refund_approvals(customer_id: int,
 
 
 @router.get("/refund-approvals/history", response_model=list[RefundApprovalHistoryResponse])
-def approval_history(session: BFFSession = Depends(require_reviewer), db: Session = Depends(get_db)):
+def approval_history(session: AuthenticatedUser = Depends(require_reviewer), db: Session = Depends(get_db)):
     try:
-        approvals = refund_approvals.list_refund_approvals(db)
+        customer_ids = _customer_filter(session)
+        if customer_ids == []:
+            return []
+        approvals = refund_approvals.list_refund_approvals(db, customer_ids=customer_ids)
         return [_approval_history_response(db, item) for item in approvals]
     except refund_approvals.ApprovalError as exc:
         raise HTTPException(status_code=503, detail="Approval history is unavailable.") from exc
 
 
 @router.get("/refund-approvals/{approval_id}", response_model=RefundApprovalResponse)
-def approval(approval_id: int, session: BFFSession = Depends(require_reviewer), db: Session = Depends(get_db)):
+def approval(approval_id: int, session: AuthenticatedUser = Depends(require_reviewer), db: Session = Depends(get_db)):
     try:
+        _approval_for_user(db, session, approval_id)
         return refund_approvals.get_refund_approval(db, approval_id)
     except refund_approvals.ApprovalNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Resource not found.") from exc
@@ -413,10 +474,11 @@ def approval(approval_id: int, session: BFFSession = Depends(require_reviewer), 
 
 @router.post("/refund-approvals/{approval_id}/approve", response_model=RefundApprovalResponse)
 def approve(approval_id: int, body: RefundApprovalDecision,
-            session: BFFSession = Depends(require_csrf), db: Session = Depends(get_db)):
-    if settings.oidc_reviewer_role not in session.roles:
+            session: AuthenticatedUser = Depends(require_csrf), db: Session = Depends(get_db)):
+    if not _is_reviewer(session):
         raise HTTPException(status_code=403, detail="Reviewer access required.")
     try:
+        _approval_for_user(db, session, approval_id)
         return refund_approvals.approve_refund(db, approval_id, session.subject, body.confirm_policy_review)
     except refund_approvals.ApprovalNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Resource not found.") from exc
@@ -430,10 +492,11 @@ def approve(approval_id: int, body: RefundApprovalDecision,
 
 @router.post("/refund-approvals/{approval_id}/reject", response_model=RefundApprovalResponse)
 def reject(approval_id: int, body: RefundRejection,
-           session: BFFSession = Depends(require_csrf), db: Session = Depends(get_db)):
-    if settings.oidc_reviewer_role not in session.roles:
+           session: AuthenticatedUser = Depends(require_csrf), db: Session = Depends(get_db)):
+    if not _is_reviewer(session):
         raise HTTPException(status_code=403, detail="Reviewer access required.")
     try:
+        _approval_for_user(db, session, approval_id)
         return refund_approvals.reject_refund(db, approval_id, session.subject, body.reason)
     except refund_approvals.ApprovalNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Resource not found.") from exc
@@ -446,14 +509,16 @@ def reject(approval_id: int, body: RefundRejection,
 
 
 @router.post("/refund-approvals/{approval_id}/execute", response_model=RefundExecutionResult)
-def execute_approval(approval_id: int, session: BFFSession = Depends(require_csrf),
+def execute_approval(approval_id: int, session: AuthenticatedUser = Depends(require_csrf),
                      db: Session = Depends(get_db)):
-    if settings.oidc_reviewer_role not in session.roles:
+    if not _is_reviewer(session):
         raise HTTPException(status_code=403, detail="Reviewer access required.")
     try:
+        _approval_for_user(db, session, approval_id)
         approval, refund = refund_approvals.execute_approved_refund(db, approval_id)
         return RefundExecutionResult(
-            approval=approval, refund_id=refund.id, payment_id=refund.payment_id,
+            approval=RefundApprovalResponse.model_validate(approval),
+            refund_id=refund.id, payment_id=refund.payment_id,
             amount=refund.amount, status=refund.status, reason=refund.reason,
             idempotency_key=refund.idempotency_key, created_at=refund.created_at,
         )
@@ -465,20 +530,24 @@ def execute_approval(approval_id: int, session: BFFSession = Depends(require_csr
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except refund_approvals.ApprovalError as exc:
         raise HTTPException(status_code=503, detail="Refund execution could not be completed.") from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         db.rollback()
         raise HTTPException(status_code=503, detail="Refund execution could not be completed.") from exc
 
 
 @router.get("/refund-approvals/{approval_id}/execution", response_model=RefundExecutionResult)
-def refund_execution_result(approval_id: int, session: BFFSession = Depends(require_reviewer),
+def refund_execution_result(approval_id: int, session: AuthenticatedUser = Depends(require_reviewer),
                             db: Session = Depends(get_db)):
     try:
+        _approval_for_user(db, session, approval_id)
         approval = refund_approvals.get_refund_approval(db, approval_id)
         if approval.status != "executed" or approval.refund_id is None:
             raise HTTPException(status_code=404, detail="Execution result not found.")
         approval, refund = refund_approvals.execute_approved_refund(db, approval_id)
-        return RefundExecutionResult(approval=approval, refund_id=refund.id, payment_id=refund.payment_id,
+        return RefundExecutionResult(approval=RefundApprovalResponse.model_validate(approval),
+                                    refund_id=refund.id, payment_id=refund.payment_id,
                                     amount=refund.amount, status=refund.status, reason=refund.reason,
                                     idempotency_key=refund.idempotency_key, created_at=refund.created_at)
     except refund_approvals.ApprovalError as exc:

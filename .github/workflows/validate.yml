@@ -50,7 +50,7 @@ jobs:
       - run: npm run build
       - name: Check built frontend for server credential names
         run: |
-          if grep -R -E "BACKEND_SERVICE_API_KEY|AGENT_CUSTOMER_TOKEN_SECRET|APPROVAL_API_KEY|OIDC_CLIENT_SECRET" dist; then
+          if grep -R -E "BACKEND_SERVICE_API_KEY|AGENT_API_KEY|AGENT_CUSTOMER_TOKEN_SECRET|APPROVAL_API_KEY|APPROVAL_REQUEST_API_KEY" dist; then
             echo "Server credential variable names found in frontend output"
             exit 1
           fi
@@ -66,11 +66,8 @@ jobs:
           POSTGRES_PASSWORD: compose-validation-only
           APP_DB_PASSWORD: compose-app-validation-only
           MIGRATION_DB_PASSWORD: compose-migration-validation-only
-      - name: Validate local Keycloak profile configuration
-        run: docker compose --env-file .env.example --env-file .env.keycloak.example --profile local-oidc config --quiet
       - name: Build production images
         run: |
           docker build -f Dockerfile -t customer-support-backend:ci .
           docker build -f frontend/Dockerfile -t customer-support-frontend:ci ./frontend
           docker build -f deploy/postgres/Dockerfile -t customer-support-postgres:ci ./deploy/postgres
-          docker build -f deploy/keycloak/Dockerfile -t customer-support-keycloak:ci ./deploy/keycloak

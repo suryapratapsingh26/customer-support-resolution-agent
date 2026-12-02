@@ -19,6 +19,15 @@ describe('same-origin BFF client', () => {
     expect(fetchMock.mock.calls[0][1].headers.get('X-CSRF-Token')).toBe('csrf-only-not-an-auth-credential')
   })
 
+  it('allows the email/password login request before a CSRF token exists', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ authenticated: true }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(new ApiClient().postUnauthenticated('/auth/login', {
+      email: 'agent@example.test', password: 'not-stored-here',
+    })).resolves.toEqual({ authenticated: true })
+    expect(fetchMock.mock.calls[0][1].headers.has('X-CSRF-Token')).toBe(false)
+  })
+
   it('sanitizes authentication failures', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: 'secret internal detail' }), { status: 401 })))
     await expect(new ApiClient().get('/private')).rejects.toThrow('Your access has expired')

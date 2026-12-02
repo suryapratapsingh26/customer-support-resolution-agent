@@ -17,7 +17,8 @@ export function Shell({ children, title }: { children: ReactNode; title: string 
       <div className="sidebar-bottom"><span className="online-dot" /> All systems operational</div>
     </aside>
     <main className="main-area">
-      <header className="topbar"><div className="mobile-brand"><span className="brand-mark">N</span> Northstar</div><div className="breadcrumbs">Support workspace <span>/</span> <strong>{title}</strong></div><div className="profile"><span className="profile-avatar">{(auth.status?.user?.name || 'SD').split(' ').map(part => part[0]).slice(0, 2).join('')}</span><span><b>{auth.status?.user?.name || 'Support desk'}</b><small>{auth.status?.permissions.reviewer ? 'Reviewer workspace' : 'Agent workspace'}</small></span><button className="text-button logout-button" onClick={() => void auth.logout()}>Sign out</button></div></header>
+      <header className="topbar"><div className="mobile-brand"><span className="brand-mark">N</span> Northstar</div><div className="breadcrumbs">Support workspace <span>/</span> <strong>{title}</strong></div><div className="profile"><span className="profile-avatar">{(auth.status?.user?.name || 'SD').split(' ').map(part => part[0]).slice(0, 2).join('')}</span><span><b>{auth.status?.user?.name || 'Support desk'}</b><small>{auth.status?.user?.role === 'admin' ? 'Administrator' : auth.status?.permissions.reviewer ? 'Reviewer workspace' : 'Agent workspace'}</small></span><button className="text-button logout-button" onClick={() => void auth.logout()}>Sign out</button></div></header>
+      {auth.error && <div className="inline-error" role="alert">{auth.error}</div>}
       <div className="page-content">{children}</div>
     </main>
   </div>

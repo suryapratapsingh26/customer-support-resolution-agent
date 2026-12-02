@@ -24,7 +24,8 @@ The goal is to demonstrate how an AI agent can work with business data, policies
 - LangGraph
 - FastAPI
 - PostgreSQL
-- pgvector
+- ChromaDB with local embeddings
+- Application-managed email/password accounts
 - Docker
 
 ## Architecture
@@ -158,7 +159,7 @@ Refund approvals are persisted in `refund_approvals` and move through `pending -
 | `POST /api/v1/refund-approvals/{approval_id}/execute` | Resume the DB-backed workflow; runs only after approval |
 | `GET /api/v1/refund-approvals/{approval_id}/execution` | View the resulting refund |
 
-Request creation requires `X-Approval-Request-Token` matching `APPROVAL_REQUEST_API_KEY` and records `APPROVAL_REQUEST_ACTOR_ID`. Listing, viewing, approving, rejecting, executing, and reading results require `X-Approval-Token` matching `APPROVAL_API_KEY` and record `APPROVAL_ACTOR_ID`. Both distinct credentials must be configured with at least 32 characters, and the actor IDs must differ; the application disables these operations if role separation is misconfigured. The creator cannot approve their own request. All actor identities come from configuration rather than caller-supplied actor fields. Request amounts must come from trusted support/customer input, never LLM-generated amounts. Keep both credentials in a secret manager. This is a two-service shared-secret authorization model for the demo; replace it with per-user identity/role authorization before multi-operator production use.
+Direct `/api/v1/refund-approvals` request and review routes require separate `X-Approval-Request-Token` and `X-Approval-Token` service credentials, recorded with distinct configured actor IDs. This is machine-to-machine access only; the dashboard BFF uses the logged-in application's role, CSRF token, and database-enforced customer grants. The requester cannot approve their own request. Request amounts must come from trusted support/customer input, never LLM-generated amounts. Keep service credentials in the backend environment, never in the browser.
 
 The allowed `policy_basis` values are `unused_original_packaging`, `faulty_item`, `incorrect_item`, `partial_return`, `missing_item`, and `price_adjustment`. Approval creation, approval, and execution recheck ticket/order/payment ownership, successful payment status, and remaining captured balance in application code. For `unused_original_packaging`, the application enforces the 30-day delivery window; for `faulty_item` and `incorrect_item`, it enforces 90 days using the earliest recorded shipment delivery timestamp as a conservative order-level proxy. The schema does not link items to shipments or record return receipt/item condition, so the approving operator must explicitly confirm manual policy review. The approved request amount is checked against the current refundable balance again at execution. The execution transaction creates the refund and marks the approval executed together, uses an approval-scoped idempotency key, and leaves the approval approved if execution fails. The LLM cannot approve a refund or supply its authoritative amount. Refund recommendations use a fixed review handoff; a separate LangGraph resume graph re-reads persistent approval status and cannot resume from stale in-memory state.
 
@@ -166,7 +167,7 @@ Run approval/tool tests with `python -m pytest tests/unit/test_refund_approvals.
 
 ## Customer support agent API
 
-The conversation API persists sessions, customer/assistant messages, execution state, and the structured recommendation (including retrieved policy citations) in `agent_sessions`, `agent_messages`, and `agent_executions`. A session is bound to one ticket and customer. Session creation and every customer-facing route validate that relationship. Requests require both `X-Agent-API-Key` and a short-lived `X-Agent-Customer-Token`; configure `AGENT_API_KEY` and the independent `AGENT_CUSTOMER_TOKEN_SECRET` with random secrets of at least 32 characters. The trusted upstream identity service authenticates the user and signs a customer scope token as `{customer_id}.{expiry_unix}.{hex_hmac_sha256}`, where the HMAC covers `{customer_id}.{expiry_unix}` and uses `AGENT_CUSTOMER_TOKEN_SECRET`. Tokens must expire within ten minutes. The API rejects tokens scoped to a different path customer ID, so the service key alone cannot select arbitrary customer records. Keep the signing secret only in the trusted identity service and this API. Approval review remains separately authenticated with the approval credentials described above.
+The conversation API persists sessions, customer/assistant messages, execution state, and the structured recommendation (including retrieved policy citations) in `agent_sessions`, `agent_messages`, and `agent_executions`. A session is bound to one ticket and customer. Session creation and every customer-facing route validate that relationship. Internal requests require both `X-Agent-API-Key` and a short-lived `X-Agent-Customer-Token`; the BFF creates the scoped token only after validating the signed-in user's database-backed customer grant. The API rejects tokens scoped to a different path customer ID, so the service key alone cannot select arbitrary customer records. Keep the signing secret backend-only.
 
 | Method and path | Purpose |
 | --- | --- |
@@ -219,43 +220,35 @@ npm test
 npm run build
 ```
 
-The dashboard uses the same-origin FastAPI BFF under `/api/bff`; it no longer depends on `window.supportDashboardHost`. Configure a provider-neutral OIDC authorization-code client and return the callback to `OIDC_REDIRECT_URI`. The BFF performs discovery, validates the signed ID token against issuer, audience, configured signing algorithms, required time/identity claims, nonce, state, and PKCE, then stores an opaque session token hash in the database. The browser receives only a Secure/HttpOnly/SameSite=Lax session cookie and a CSRF token for state-changing requests. Login state is bound to a short-lived HttpOnly browser cookie. Raw provider tokens are not retained.
+The dashboard uses the same-origin FastAPI BFF under `/api/bff`. Users sign in with an application-managed email and password; passwords are stored as salted scrypt hashes. Login creates a random opaque session whose hash is stored in PostgreSQL. The browser receives only an HttpOnly session cookie and a CSRF token; the cookie is Secure in production, SameSite=Lax, and expires with the database session. Logout revokes the database session. There is no public registration endpoint or external identity-provider dependency.
 
-Set `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, and `OIDC_REDIRECT_URI`. Optionally set `OIDC_JWKS_URL`; otherwise the BFF uses the issuer discovery document. Configure `OIDC_ROLES_CLAIM` and `OIDC_CUSTOMER_IDS_CLAIM` to point to signed ID-token claims. The roles claim must contain `support_agent` and/or `support_reviewer` (configurable through `OIDC_AGENT_ROLE` and `OIDC_REVIEWER_ROLE`). The customer IDs claim is a list of positive integer IDs authorized for that identity. Reviewers require the reviewer role; customer access still requires an authorized customer ID. The identity provider must issue these claims only after applying the organization's own customer assignment policy.
-
-Generate independent high-entropy secrets for `BACKEND_SERVICE_API_KEY`, `AGENT_API_KEY`, and `AGENT_CUSTOMER_TOKEN_SECRET`. The service API key protects direct customer, ticket, order, and knowledge routes; the BFF attaches the agent API key and customer-scoped HMAC token only to its internal agent API call. Refund approval actions call the existing approval service with the verified OIDC subject and require the reviewer role, CSRF token, trusted origin, and the existing requester/reviewer separation. These credentials must remain server-side and must not be placed in `VITE_*` variables or browser storage.
-
-Configure `BFF_TRUSTED_ORIGINS` to the exact dashboard origin(s), `BFF_SESSION_TTL_SECONDS` for session lifetime, and `BFF_SESSION_COOKIE_NAME` as needed. Set `BFF_SESSION_COOKIE_SECURE=true` in production and serve both dashboard and API over HTTPS. For local HTTP development only, use `BFF_SESSION_COOKIE_SECURE=false`, set the trusted origin to `http://localhost:5173`, and run the API at `http://localhost:8000`. `frontend/.env.example` uses the same-origin `/api/bff` base path; Vite proxies that path to the local API. Do not expose internal `/api/v1` service endpoints directly to untrusted clients.
-
-The BFF provides `/auth/status`, `/auth/login`, `/auth/callback`, `/auth/logout`; customer-authorized ticket context at `GET /customers/{customer_id}/tickets/{ticket_id}/context`; agent-session and execution routes; and customer-scoped refund request/history routes. Reviewers can use `GET /refund-approvals/pending`, `GET /refund-approvals/history`, and `/refund-approvals/{approval_id}` for approval review, `POST /refund-approvals/{approval_id}/execute` to execute an approved request, and `POST /agent-executions/{execution_id}/resume` to resume a matching waiting run. The browser never supplies reviewer identity or backend credentials. Every state-changing BFF call requires the session CSRF token and a trusted origin. The agent proposes a review handoff only; staff provide request amount/reason, deterministic services validate eligibility, a different authorized reviewer approves, and execution uses the existing idempotent refund service. See the API docs at `/docs` for request and response schemas after configuring the application.
-
-### Optional local Keycloak identity provider
-
-The `keycloak` service is guarded by the `local-oidc` Compose profile and is bound only to `127.0.0.1`; ordinary `docker compose up` does not start it. It uses the development-only Keycloak 26.8.2 container, imports `customer-support-dev` at startup, and overwrites the imported placeholder client/user passwords from `.env.keycloak`. Keycloak realm import is skipped if the realm already exists, as designed by Keycloak; remove/re-import only the local realm when changing the imported realm definition. This profile and its sample credentials are for local development only and must not be enabled in a deployed environment.
-
-On a fresh checkout, first configure the regular local database and application values in `.env` as described above. Then create the separate local identity-provider file and launch the profile:
+The database stores each user's role (`admin`, `support_agent`, or `support_reviewer`) and customer grants in `user_customer_access`. These values are loaded from PostgreSQL for each authenticated request; customer IDs and roles supplied by a browser are never authorization inputs. Administrators can access all customer records; support agents and reviewers can only access explicitly assigned customers. Reviewers can only see and act on approvals for those customers. An administrator may create accounts with the backend CLI:
 
 ```powershell
-Copy-Item .env.keycloak.example .env.keycloak
-docker compose --env-file .env --env-file .env.keycloak --profile local-oidc up --build --wait -d
-docker compose exec backend python scripts/seed_mock_services.py
+python -m app.auth.cli create-admin --email admin@example.com --name "Support Admin"
+python -m app.auth.cli create-user --email agent@example.com --name "Support Agent" --role support_agent --customer-ids 1,2
+python -m app.auth.cli create-user --email reviewer@example.com --name "Support Reviewer" --role support_reviewer --customer-ids 1,2
 ```
 
-Set `POSTGRES_PASSWORD`, `APP_DB_PASSWORD`, and `MIGRATION_DB_PASSWORD` in `.env` before startup. `.env.keycloak.example` contains explicitly local-only sample credentials that are not production secrets; change them if the machine is shared. The imported client secret is set from `OIDC_CLIENT_SECRET` at Keycloak startup, and the app receives that same local value through its backend-only environment. The realm has a confidential OIDC client with PKCE S256 and the exact redirect `http://localhost:8080/api/bff/auth/callback`.
+The commands prompt for the password without putting it in shell history. `create-admin` refuses to run once an administrator exists. Account creation is intentionally restricted to an operator with backend/database access; no user-supplied role or customer assignment is accepted by the login API.
 
-The browser uses `http://localhost:8081` for the login page and callback round-trip. The backend discovers Keycloak through `http://keycloak:8080`; the Keycloak hostname configuration keeps the OIDC issuer and browser authorization endpoint at the localhost URL while using the Docker-network backchannel for token and JWKS requests. Keep `OIDC_ISSUER` set to `http://localhost:8081/realms/customer-support-dev`; do not set it to the Docker-only `keycloak` hostname. This split preserves issuer validation and does not add a login bypass.
+Configure `BFF_TRUSTED_ORIGINS` to the exact dashboard origin(s), `BFF_SESSION_TTL_SECONDS` for session lifetime, and `BFF_SESSION_COOKIE_NAME` as needed. Set `BFF_SESSION_COOKIE_SECURE=true` in production and serve the frontend over HTTPS. For local HTTP development only, use `BFF_SESSION_COOKIE_SECURE=false` and the local dashboard origin. `frontend/.env.example` uses the same-origin `/api/bff` base path; Vite proxies that path to the local API. Do not expose internal `/api/v1` service endpoints directly to untrusted clients.
 
-Local test users are `dev-agent` and `dev-reviewer`. Their sample passwords are in `.env.keycloak.example`; the bootstrap admin is only for `http://localhost:8081/admin`. The agent user receives the `support_agent` realm role and the reviewer receives `support_reviewer`. Both receive the configured positive `OIDC_DEV_CUSTOMER_IDS` claim as an integer array in their ID token. The example uses IDs `1,2,3`, matching the three customers created by `scripts/seed_mock_services.py` in a fresh database. For an existing DB, set the variable to actual customer IDs. These identity roles still pass through the same signed ID-token validation, server-side role checks, customer scope checks, CSRF checks, and self-approval prevention as any configured OIDC provider.
+The BFF provides `/auth/status`, `POST /auth/login`, and `POST /auth/logout`; customer-authorized ticket context, agent-session and execution routes, customer-scoped refund request/history routes, and reviewer approval workflows. Every state-changing BFF call requires the session CSRF token and a trusted origin. The agent proposes a review handoff only; staff provide request amount/reason, deterministic services validate eligibility, a different authorized reviewer approves, and execution uses the existing idempotent refund service.
 
-Troubleshooting:
+The internal `/api/v1` routes retain their existing server-to-server credentials (`BACKEND_SERVICE_API_KEY`, `AGENT_API_KEY`, `AGENT_CUSTOMER_TOKEN_SECRET`, and approval service credentials). These are not end-user authentication and must remain backend-only; never place them in `VITE_*` variables or browser storage.
 
-- Verify the browser-visible discovery document at `http://localhost:8081/realms/customer-support-dev/.well-known/openid-configuration`; its `issuer` must match `OIDC_ISSUER` and its authorization endpoint must use `localhost:8081`.
-- If the login redirect or callback is rejected, verify the exact redirect URI in `.env.keycloak` and the realm client, then restart the profile.
-- If backend discovery/JWKS fails, confirm `OIDC_BACKCHANNEL_BASE_URL=http://keycloak:8080`, that the Keycloak service is healthy, and that the backend shares the `frontend_backend` network.
-- If login succeeds but no customers/tickets appear, align `OIDC_DEV_CUSTOMER_IDS` with DB IDs and run the seed command above.
-- Inspect local-only logs with `docker compose --profile local-oidc logs keycloak`. Realm import runs only when the realm is absent; for an import-definition reset, delete only `customer-support-dev` using the local Keycloak admin console and restart Keycloak. Do not remove PostgreSQL volumes to reset Keycloak.
+### Vercel + Render deployment
 
-Keycloak containers, users, URLs, and credentials are local-only. No mock-authentication path or authenticated user is added to the application. The production deployment continues to use its separately configured OIDC provider and does not start the profile unless explicitly requested.
+The existing Vercel rewrite in `frontend/vercel.json` sends `/api/bff/*` to `https://customer-support-resolution-agent-kmr7.onrender.com/api/bff/*`. Browser requests stay same-origin at `https://customer-support-resolution-agent-six.vercel.app`, allowing the BFF session cookie to work through the rewrite. Keep `VITE_API_BASE_URL=/api/bff` (the frontend default); no backend secrets or direct Render API URL belong in Vercel build variables.
+
+Configure the Render web service with `ENVIRONMENT=production`, its Render PostgreSQL `DATABASE_URL`, `BFF_TRUSTED_ORIGINS=["https://customer-support-resolution-agent-six.vercel.app"]`, `BFF_SESSION_COOKIE_SECURE=true`, and `BFF_SESSION_TTL_SECONDS=28800`. The application accepts Render's `postgres://` and `postgresql://` URL schemes and normalizes them to psycopg. Also configure distinct random secrets of at least 32 characters for `BACKEND_SERVICE_API_KEY`, `AGENT_API_KEY`, `AGENT_CUSTOMER_TOKEN_SECRET`, `APPROVAL_API_KEY`, and `APPROVAL_REQUEST_API_KEY`; set distinct `APPROVAL_ACTOR_ID` and `APPROVAL_REQUEST_ACTOR_ID`; and set `LLM_API_KEY`. `LLM_MODEL`, `LLM_BASE_URL`, `LLM_TIMEOUT_SECONDS`, and the knowledge/embedding settings are optional when their defaults are suitable. `.env.example` lists local settings and defaults.
+
+After deploying the backend code, run `alembic upgrade head` once against the existing Render PostgreSQL database, then create the initial account through an interactive Render Shell with `python -m app.auth.cli create-admin --email ... --name ...`. This migration only adds `users`, `user_customer_access`, and `auth_sessions`; it does not delete or rewrite customers, orders, tickets, approvals, agent history, or existing data. The old OIDC migration remains in the migration history, but its tables are no longer used and are deliberately not dropped. Existing OIDC sessions do not become application accounts; provision users explicitly.
+
+Remove obsolete `OIDC_*` variables from Render. Keep `BFF_*`, backend service secrets, and LLM settings as described above. Vercel needs no authentication secrets; retain the rewrite and set only `VITE_API_BASE_URL=/api/bff` if overriding the default. If Chroma knowledge vectors must survive Render instance replacement, attach a persistent disk at the configured `CHROMA_PERSIST_DIR` and ensure the knowledge base is available to the backend; otherwise re-ingest the policy documents after replacement.
+
+Do not run migrations against production as an experiment. Take or verify a PostgreSQL backup first, run the single additive migration during a controlled release, and retain the prior application image for rollback. Rolling back application code does not require deleting the new auth tables.
 
 Frontend tests cover dashboard rendering, ticket search/filtering and context, agent session/message and citation display, refund request and history, approval/rejection/execution, and authentication/error handling. Run `npm test` and `npm run build` from `frontend/`. The backend suite remains `python -m pytest` from the repository root.
 
@@ -265,7 +258,7 @@ Frontend tests cover dashboard rendering, ticket search/filtering and context, a
 
 The backend container runs FastAPI/Uvicorn as an unprivileged `app` user. The frontend container builds the Vite application and serves it with Nginx; Nginx forwards same-origin `/api/` requests to the backend, so browser code receives no backend credentials. PostgreSQL is on a data-only internal network and its data is stored in a named volume. A one-shot `migrate` service runs Alembic after PostgreSQL is healthy and before the API service starts; API replicas never run migrations at startup. The API connects with a restricted runtime role; only the migration job uses the schema-owner role, and a separate bootstrap account initializes the roles on a fresh Compose volume. Chroma vectors and the Hugging Face model cache use separate persistent volumes.
 
-Requirements: Docker Engine with the Compose v2 plugin, and OpenSSL for generating local secrets. For production, use an HTTPS ingress/load balancer in front of the dashboard container, a managed PostgreSQL service with encrypted backups, a real OIDC provider, and an LLM provider. Payment and shipping are still repository mocks.
+Requirements: Docker Engine with the Compose v2 plugin, and OpenSSL for generating local secrets. For production, use the Vercel frontend, Render FastAPI service, Render PostgreSQL, HTTPS, and an LLM provider. Payment and shipping are still repository mocks.
 
 ### Local Compose startup
 
@@ -277,19 +270,18 @@ docker compose up --build -d
 docker compose ps
 ```
 
-Open `http://localhost:8080`. OIDC sign-in will remain unavailable until a provider is configured and its client is registered with the callback URL in `.env`. For developer-only, host-run API use, install with `python -m pip install -e ".[dev]"`, set `DATABASE_URL` to a separately installed/local PostgreSQL instance, then run `uvicorn app.main:app --reload`; run the frontend separately with `cd frontend && npm ci && npm run dev`. The Vite development proxy targets `http://127.0.0.1:8000` unless `BFF_TARGET` is set. Compose does not publish PostgreSQL on a host port.
+Open `http://localhost:8080`. Run `docker compose exec backend python -m app.auth.cli create-admin --email admin@example.com --name "Support Admin"` and enter the password at the prompt. After seeding customers, provision support-agent/reviewer users with their customer grants using `create-user`. For developer-only, host-run API use, install with `python -m pip install -e ".[dev]"`, set `DATABASE_URL` to a separately installed/local PostgreSQL instance, then run `uvicorn app.main:app --reload`; run the frontend separately with `cd frontend && npm ci && npm run dev`. The Vite development proxy targets `http://127.0.0.1:8000` unless `BFF_TARGET` is set. Compose does not publish PostgreSQL on a host port.
 
 ### Environment and production configuration
 
 `.env.example` documents all application settings and contains placeholders, not usable secrets. Keep `.env` out of source control. At minimum production requires:
 
 - `DATABASE_URL` using `postgresql+psycopg` and a reachable PostgreSQL server.
-- `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, and HTTPS `OIDC_REDIRECT_URI` ending in `/api/bff/auth/callback`. The ID token must include the configured role and positive integer customer ID claims (`OIDC_ROLES_CLAIM`, `OIDC_CUSTOMER_IDS_CLAIM`). Register the exact callback and trusted origins with the provider and identity administrators; this repository does not configure a real IdP.
 - Independent random values of at least 32 characters for `BACKEND_SERVICE_API_KEY`, `AGENT_API_KEY`, `AGENT_CUSTOMER_TOKEN_SECRET`, `APPROVAL_API_KEY`, and `APPROVAL_REQUEST_API_KEY`. The configuration validator rejects reused service secrets and identical requester/reviewer identities.
 - Distinct `APPROVAL_ACTOR_ID` and `APPROVAL_REQUEST_ACTOR_ID`, an `LLM_API_KEY`, and an HTTPS `LLM_BASE_URL`.
 - `BFF_SESSION_COOKIE_SECURE=true` and `BFF_TRUSTED_ORIGINS` containing only exact HTTPS dashboard origins. Terminate TLS at a trusted ingress; expose the dashboard publicly and keep backend/PostgreSQL ports private. Do not place any server credential in a `VITE_*` variable.
 
-Non-development startup fails if required values are missing or insecure. Local Compose defaults to development mode and HTTP only; never use that mode for an internet-facing deployment. Configure `ENVIRONMENT=production`, HTTPS OIDC callback/origins, and the secure cookie flag in the deployment secret manager. Use hex-encoded database passwords because Compose builds the connection URL from PostgreSQL environment variables.
+Non-development startup fails if required values are missing or insecure. Local Compose defaults to development mode and HTTP only; never use that mode for an internet-facing deployment. Configure `ENVIRONMENT=production`, HTTPS trusted origins, and the secure cookie flag in the deployment secret manager. Render `postgres://` and `postgresql://` database URLs are normalized to the psycopg driver. Use hex-encoded database passwords for local Compose URLs.
 
 ### Migrations and schema validation
 
@@ -339,13 +331,14 @@ Check a local stack with `docker compose ps` and `curl -fsS http://localhost:808
 
 Run backend unit/API tests with `python -m pytest -q`, Python compilation with `python -m compileall -q app migrations tests scripts`, frontend tests/build with `cd frontend && npm ci && npm test && npm run build`, and Compose parsing with `docker compose config --quiet`. The GitHub Actions workflow runs backend tests and compilation, PostgreSQL migration upgrade/downgrade/re-upgrade validation, plus frontend tests and production build.
 
-The BFF dashboard workflow tests use a test database and mock the LLM response; OIDC callback tests mock discovery/token/JWKS verification, and payment/shipping operations use local mock services. Only the PostgreSQL migration job uses a real PostgreSQL server in CI. No real identity provider, LLM account, payment processor, carrier service, or production environment is exercised by those tests.
+The BFF dashboard workflow tests use a test database and mock the LLM response; authentication tests use a test database and exercise password verification, sessions, role checks, and customer grants. Payment/shipping operations use local mock services. Only the PostgreSQL migration job uses a real PostgreSQL server in CI. No real LLM account, payment processor, carrier service, or production environment is exercised by those tests.
 
 ### Production limitations and release checklist
 
-Before deployment, the operator must configure real OIDC clients/claims and HTTPS ingress, secret-manager values, a production LLM endpoint, PostgreSQL backup/restore, monitoring/alerting, and payment/shipping adapters. The included payment and shipping services are mocks and must not be used to represent actual settlements or parcel events. Refund eligibility also lacks item-condition and return-receipt records; a reviewer must verify those facts. The application is deployment-ready as a containerized demo, but this change does not deploy it to production or claim that external integrations are configured.
+Before deployment, the operator must configure HTTPS, secret-manager values, a production LLM endpoint, PostgreSQL backup/restore, monitoring/alerting, and payment/shipping adapters. The included payment and shipping services are mocks and must not be used to represent actual settlements or parcel events. Refund eligibility also lacks item-condition and return-receipt records; a reviewer must verify those facts. The application is deployable on Vercel + Render, but this change does not deploy it to production or claim that external integrations are configured.
 
-- [ ] Production HTTPS origin, OIDC issuer/audience/client/callback, role/customer claims verified
+- [ ] Production HTTPS origin, trusted Vercel origin, and secure session cookie verified
+- [ ] Initial administrator and customer-scoped support/reviewer accounts provisioned
 - [ ] Independent secrets stored in secret manager; secure session cookie enabled
 - [ ] Managed PostgreSQL connectivity, migration reviewed, backup and restore rehearsed
 - [ ] LLM provider and knowledge data/model availability confirmed

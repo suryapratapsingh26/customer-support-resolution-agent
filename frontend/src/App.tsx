@@ -36,7 +36,7 @@ function DashboardPage() {
         <div className="mini-note"><span className="note-dot" /><div><b>AI recommendations are advisory</b><p>Refunds always require a separate human approval.</p></div></div>
       </Panel>
     </div>
-    <div className="integration-note"><span>i</span><p><b>Connected workspace</b> Ticket access is provided by your organization’s identity integration. Only assigned customer records are shown.</p></div>
+    <div className="integration-note"><span>i</span><p><b>Connected workspace</b> Customer access is assigned to your application account and enforced by the backend.</p></div>
   </Shell>
 }
 
@@ -418,7 +418,13 @@ function ReviewerRoute({ children }: { children: ReactNode }) {
 
 function SignInPage() {
   const auth = useAuth()
-  return <main className="signin-page"><section className="signin-card"><span className="brand-mark">N</span><div className="eyebrow">NORTHSTAR SUPPORT DESK</div><h1>Sign in to your workspace</h1><p>Use your organization account to access assigned customer support records.</p>{auth.error && <div className="inline-error">{auth.error}</div>}<button className="button button-primary signin-button" onClick={auth.login}>Continue with organization sign-in <span>→</span></button><small>Access is managed by your organization.</small></section></main>
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    void auth.login(email, password)
+  }
+  return <main className="signin-page"><section className="signin-card"><span className="brand-mark">N</span><div className="eyebrow">NORTHSTAR SUPPORT DESK</div><h1>Sign in to your workspace</h1><p>Enter your application account to access authorized customer support records.</p><form onSubmit={submit}><label htmlFor="signin-email">Email</label><input id="signin-email" type="email" autoComplete="username" required value={email} onChange={event => setEmail(event.target.value)} /><label htmlFor="signin-password">Password</label><input id="signin-password" type="password" autoComplete="current-password" required value={password} onChange={event => setPassword(event.target.value)} />{auth.error && <div className="inline-error" role="alert">{auth.error}</div>}<button className="button button-primary signin-button" disabled={auth.loading}>{auth.loading ? 'Signing in…' : 'Sign in'} <span>→</span></button></form><small>Contact your administrator if you need an account.</small></section></main>
 }
 
 function AuthenticatedApp() {

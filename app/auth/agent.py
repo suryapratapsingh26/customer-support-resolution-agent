@@ -23,7 +23,7 @@ def require_agent_service(x_agent_api_key: str | None = Header(default=None)) ->
 
 
 def create_customer_scope_token(customer_id: int, *, expires_at: int) -> str:
-    """Create a short-lived scope token for a trusted upstream identity service."""
+    """Create a short-lived scope token after the BFF authorizes the customer."""
     secret = settings.agent_customer_token_secret
     if not secret or len(secret.strip()) < 32:
         raise RuntimeError("Agent customer token signing is not configured.")

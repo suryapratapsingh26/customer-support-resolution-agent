@@ -23,4 +23,4 @@ export interface PaymentContext { id: number; amount: string; currency: string; 
 export interface ShipmentContext { id: number; carrier: string; tracking_number: string; status: string; estimated_delivery_at: string | null; shipped_at: string | null; delivered_at: string | null }
 export interface TicketContext { customer: Customer; ticket: Ticket; order: Order | null; payments: PaymentContext[]; shipments: ShipmentContext[] }
 
-export interface AuthStatus { authenticated: boolean; user: { subject: string; name: string | null; email: string | null } | null; permissions: { reviewer: boolean; agent: boolean }; csrf_token?: string }
+export interface AuthStatus { authenticated: boolean; user: { subject: string; name: string | null; email: string | null; role: 'admin' | 'support_agent' | 'support_reviewer' } | null; permissions: { reviewer: boolean; agent: boolean }; csrf_token?: string }

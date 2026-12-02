@@ -37,7 +37,8 @@ try:
     required_tables = {
         "customers", "orders", "order_items", "tickets", "payments", "refunds",
         "shipments", "refund_approvals", "agent_sessions", "agent_messages",
-        "agent_executions", "bff_sessions", "bff_login_attempts",
+        "agent_executions", "bff_sessions", "bff_login_attempts", "users",
+        "user_customer_access", "auth_sessions",
     }
     missing = required_tables - tables
     if missing:
@@ -90,12 +91,12 @@ try:
         raise RuntimeError("Refund approval foreign keys are incomplete")
 
     alembic("downgrade", "-1")
-    downgraded = {column["name"] for column in inspect(engine).get_columns("agent_executions")}
-    if "recommendation" in downgraded:
-        raise RuntimeError("Latest migration downgrade did not remove recommendation column")
+    downgraded_tables = set(inspect(engine).get_table_names())
+    if {"users", "user_customer_access", "auth_sessions"} & downgraded_tables:
+        raise RuntimeError("Latest migration downgrade did not remove the application auth tables")
     alembic("upgrade", "head")
-    if "recommendation" not in {c["name"] for c in inspect(engine).get_columns("agent_executions")}:
-        raise RuntimeError("Latest migration could not be reapplied")
+    if not {"users", "user_customer_access", "auth_sessions"} <= set(inspect(engine).get_table_names()):
+        raise RuntimeError("Application auth migration could not be reapplied")
     print("PostgreSQL migration validation passed: empty -> head -> downgrade -1 -> head")
 finally:
     engine.dispose()

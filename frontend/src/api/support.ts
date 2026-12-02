@@ -3,6 +3,7 @@ import type { AgentConversation, AgentExecution, AgentMessageResult, AgentSessio
 
 export const supportApi = {
   authStatus: () => api.get<AuthStatus>('/auth/status'),
+  login: (email: string, password: string) => api.postUnauthenticated<AuthStatus>('/auth/login', { email, password }),
   customers: () => api.get<Customer[]>('/customers'),
   tickets: (customerId: number) => api.get<Ticket[]>(`/tickets/customer/${customerId}`),
   ticket: (ticketId: number, customerId: number) => api.get<Ticket>(`/customers/${customerId}/tickets/${ticketId}`),

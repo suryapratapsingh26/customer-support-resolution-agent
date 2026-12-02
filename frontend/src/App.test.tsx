@@ -5,7 +5,7 @@ import { ApiError } from './api/client'
 import type { AgentConversation, AgentExecution, Customer, Order, RefundApproval, SessionStatus, Ticket } from './types'
 
 const mocks = vi.hoisted(() => ({
-  authStatus: vi.fn(), logout: vi.fn(),
+  authStatus: vi.fn(), login: vi.fn(), logout: vi.fn(),
   customers: vi.fn(), tickets: vi.fn(), ticket: vi.fn(), ticketContext: vi.fn(), customerApprovals: vi.fn(), createRefundApproval: vi.fn(), order: vi.fn(), createSession: vi.fn(),
   conversation: vi.fn(), sessionStatus: vi.fn(), sendMessage: vi.fn(), executions: vi.fn(), execution: vi.fn(),
   cancelExecution: vi.fn(), resumeExecution: vi.fn(), pendingApprovals: vi.fn(), approvalHistory: vi.fn(), approval: vi.fn(), approve: vi.fn(),
@@ -21,7 +21,8 @@ const approval: RefundApproval = { id: 9, ticket_id: 42, order_id: 8, payment_id
 
 function response<T>(body: T) { return Promise.resolve(body) }
 function arrange() {
-  mocks.authStatus.mockImplementation(() => response({ authenticated: true, user: { subject: 'agent-1', name: 'Support Agent', email: 'agent@example.test' }, permissions: { reviewer: true, agent: true }, csrf_token: 'csrf-test' }))
+  mocks.authStatus.mockImplementation(() => response({ authenticated: true, user: { subject: 'admin-1', name: 'Support Admin', email: 'admin@example.test', role: 'admin' }, permissions: { reviewer: true, agent: true }, csrf_token: 'csrf-test' }))
+  mocks.login.mockImplementation(() => response({ authenticated: true, user: { subject: 'agent-1', name: 'Support Agent', email: 'agent@example.test', role: 'support_agent' }, permissions: { reviewer: false, agent: true }, csrf_token: 'csrf-test' }))
   mocks.logout.mockImplementation(() => response(undefined))
   mocks.customers.mockImplementation(() => response([customer]))
   mocks.tickets.mockImplementation(() => response([ticket]))
@@ -48,6 +49,18 @@ beforeEach(() => { vi.clearAllMocks(); arrange() })
 afterEach(() => { vi.restoreAllMocks(); window.history.pushState({}, '', '/') })
 
 describe('support dashboard', () => {
+  it('signs in with an application-managed email and password account', async () => {
+    mocks.authStatus.mockImplementation(() => response({
+      authenticated: false, user: null, permissions: { reviewer: false, agent: false },
+    }))
+    visit('/')
+    fireEvent.change(await screen.findByLabelText('Email'), { target: { value: 'agent@example.test' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'correct horse battery' } })
+    fireEvent.click(screen.getByRole('button', { name: /Sign in/i }))
+    expect(await screen.findByText('Open tickets')).toBeInTheDocument()
+    expect(mocks.login).toHaveBeenCalledWith('agent@example.test', 'correct horse battery')
+  })
+
   it('renders the overview from authorized customer and ticket data', async () => {
     visit('/')
     expect(await screen.findByText('Open tickets')).toBeInTheDocument()

@@ -16,21 +16,17 @@ def client():
     auth_setting_names = (
         "backend_service_api_key", "agent_api_key", "agent_customer_token_secret",
         "approval_api_key", "approval_actor_id", "approval_request_api_key",
-        "approval_request_actor_id", "oidc_issuer", "oidc_audience", "oidc_client_id",
-        "oidc_client_secret", "oidc_redirect_uri", "oidc_jwks_url",
-        "oidc_backchannel_base_url", "bff_trusted_origins", "environment",
-        "oidc_roles_claim", "oidc_customer_ids_claim", "oidc_reviewer_role",
-        "oidc_agent_role", "oidc_allowed_algorithms",
+        "approval_request_actor_id", "bff_trusted_origins", "environment",
+        "bff_session_cookie_name", "bff_session_ttl_seconds",
+        "bff_session_cookie_secure",
     )
     previous_auth_settings = {name: getattr(settings, name) for name in auth_setting_names}
     test_auth_settings = {
         "environment": "development",
         "bff_trusted_origins": [],
-        "oidc_roles_claim": "roles",
-        "oidc_customer_ids_claim": "customer_ids",
-        "oidc_reviewer_role": "support_reviewer",
-        "oidc_agent_role": "support_agent",
-        "oidc_allowed_algorithms": ["RS256"],
+        "bff_session_cookie_name": "support_session",
+        "bff_session_ttl_seconds": 28800,
+        "bff_session_cookie_secure": False,
     }
     for name in auth_setting_names:
         setattr(settings, name, test_auth_settings.get(name))
