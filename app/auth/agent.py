@@ -32,6 +32,51 @@ def create_customer_scope_token(customer_id: int, *, expires_at: int) -> str:
     return f"{payload}.{signature}"
 
 
+def create_public_conversation_token(
+    customer_id: int,
+    ticket_id: int,
+    session_id: int,
+    *,
+    expires_at: int,
+) -> str:
+    secret = settings.agent_customer_token_secret
+    if not secret or len(secret.strip()) < 32:
+        raise RuntimeError("Customer conversation signing is not configured.")
+    payload = f"conversation.{customer_id}.{ticket_id}.{session_id}.{expires_at}"
+    signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{signature}"
+
+
+def verify_public_conversation_token(
+    token: str,
+    customer_id: int,
+    ticket_id: int,
+    session_id: int,
+) -> bool:
+    secret = settings.agent_customer_token_secret
+    if not secret or len(secret.strip()) < 32:
+        return False
+    try:
+        scope, token_customer, token_ticket, token_session, token_expiry, signature = token.split(".")
+        token_customer_id = int(token_customer)
+        token_ticket_id = int(token_ticket)
+        token_session_id = int(token_session)
+        expires_at = int(token_expiry)
+    except (AttributeError, TypeError, ValueError):
+        return False
+    payload = f"{scope}.{token_customer_id}.{token_ticket_id}.{token_session_id}.{expires_at}"
+    expected = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    now = int(time.time())
+    return (
+        scope == "conversation"
+        and token_customer_id == customer_id
+        and token_ticket_id == ticket_id
+        and token_session_id == session_id
+        and now < expires_at <= now + settings.bff_session_ttl_seconds
+        and secrets.compare_digest(signature, expected)
+    )
+
+
 def require_agent_customer(
     customer_id: int,
     x_agent_api_key: str | None = Header(default=None),

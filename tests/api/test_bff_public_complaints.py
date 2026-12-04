@@ -3,6 +3,10 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select
 
 from app.api.bff import CUSTOMER_CONVERSATION_COOKIE_NAME
+from app.auth.agent import (
+    create_public_conversation_token,
+    verify_public_conversation_token,
+)
 from app.config import settings
 from app.db.models import AgentExecution, AgentMessage, AgentSession, Customer, Order, Ticket
 from app.db.session import get_db
@@ -107,6 +111,7 @@ def test_public_complaint_creates_scoped_ticket_and_agent_conversation(client, m
     assert CUSTOMER_CONVERSATION_COOKIE_NAME in cookie
     assert "httponly" in cookie
     assert "samesite=lax" in cookie
+    assert f"path=/api/bff/public/agent-sessions/{result['session_id']}" in cookie
 
     generator, db = _db_session()
     ticket = db.get(Ticket, result["ticket_id"])
@@ -214,8 +219,6 @@ def test_public_conversation_token_is_bound_to_session_and_expiry(client, monkey
     )
     assert wrong_session.status_code == 401
 
-    from app.auth.agent import create_public_conversation_token
-
     client.cookies.delete(CUSTOMER_CONVERSATION_COOKIE_NAME, path=other_cookie_path)
     client.cookies.set(CUSTOMER_CONVERSATION_COOKIE_NAME, "invalid-conversation-cookie", path=cookie_path)
     invalid = client.get(
@@ -232,3 +235,18 @@ def test_public_conversation_token_is_bound_to_session_and_expiry(client, monkey
         f"/api/bff/public/agent-sessions/{result['session_id']}/messages",
     )
     assert expired.status_code == 401
+
+
+def test_public_conversation_token_binds_customer_ticket_and_session(monkeypatch):
+    _configure_public_intake(monkeypatch)
+    monkeypatch.setattr(settings, "bff_session_ttl_seconds", 300)
+    customer_id, ticket_id, session_id = 12, 34, 56
+    expires_at = int(datetime.now(timezone.utc).timestamp()) + 60
+    token = create_public_conversation_token(
+        customer_id, ticket_id, session_id, expires_at=expires_at,
+    )
+
+    assert verify_public_conversation_token(token, customer_id, ticket_id, session_id)
+    assert not verify_public_conversation_token(token, customer_id + 1, ticket_id, session_id)
+    assert not verify_public_conversation_token(token, customer_id, ticket_id + 1, session_id)
+    assert not verify_public_conversation_token(token, customer_id, ticket_id, session_id + 1)
