@@ -1,11 +1,18 @@
 """Same-origin, cookie-authenticated API for the support dashboard."""
+import secrets
 from datetime import datetime, timezone
+
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
-from sqlalchemy import select
+from fastapi.responses import JSONResponse
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.auth.agent import create_customer_scope_token
+from app.auth.agent import (
+    create_customer_scope_token,
+    create_public_conversation_token,
+    verify_public_conversation_token,
+)
 from app.auth.passwords import dummy_password_hash, normalize_email, verify_password
 from app.auth.sessions import (
     AuthenticatedUser,
@@ -14,16 +21,17 @@ from app.auth.sessions import (
     set_session_cookie,
 )
 from app.schemas.customer import CustomerResponse
+from app.schemas.customer_complaint import CustomerComplaintCreate, CustomerComplaintResponse
 from app.schemas.order import OrderResponse
-from app.schemas.ticket import TicketResponse
+from app.schemas.ticket import TicketCreate, TicketResponse
 from app.config import settings
-from app.db.models import Customer, RefundApproval, Ticket, User
+from app.db.models import AgentExecution, AgentSession, Customer, Order, RefundApproval, Ticket, User
 from app.db.session import get_db
 from app.schemas.auth import LoginRequest
 from app.schemas.agent import (
-    AgentConversation, AgentExecutionResponse,
-    AgentExecutionResume, AgentMessageCreate, AgentMessageResult, AgentSessionCreate,
-    AgentSessionResponse, AgentSessionStatus,
+    AgentConversation, AgentExecutionResponse, AgentExecutionResume, AgentMessageCreate,
+    AgentMessageResponse, AgentMessageResult, AgentSessionCreate, AgentSessionResponse,
+    AgentSessionStatus,
 )
 from app.schemas.refund_approval import (
     RefundApprovalCreate, RefundApprovalDecision, RefundApprovalResponse,
@@ -44,6 +52,7 @@ from mock_services.shipping.service import get_shipments_by_order_id
 
 
 router = APIRouter(prefix="/api/bff", tags=["Dashboard BFF"])
+CUSTOMER_CONVERSATION_COOKIE_NAME = "customer_conversation"
 
 
 def require_user(request: Request, db: Session = Depends(get_db)) -> AuthenticatedUser:
@@ -146,6 +155,22 @@ def _approval_for_user(db: Session, session: AuthenticatedUser, approval_id: int
     return approval
 
 
+def _public_agent_session(
+    db: Session,
+    session_id: int,
+    request: Request,
+) -> AgentSession:
+    agent_session = db.get(AgentSession, session_id)
+    if agent_session is None or not verify_public_conversation_token(
+        request.cookies.get(CUSTOMER_CONVERSATION_COOKIE_NAME, ""),
+        agent_session.customer_id,
+        agent_session.ticket_id,
+        agent_session.id,
+    ):
+        raise HTTPException(status_code=401, detail="Valid customer conversation access is required.")
+    return agent_session
+
+
 @router.get("/auth/status")
 def auth_status(request: Request, db: Session = Depends(get_db)):
     session = session_from_request(request, db)
@@ -204,6 +229,142 @@ def logout(session: AuthenticatedUser = Depends(require_csrf), db: Session = Dep
     result = Response(status_code=204)
     result.delete_cookie(settings.bff_session_cookie_name, path="/", httponly=True,
                          secure=settings.bff_session_cookie_secure, samesite="lax")
+    return result
+
+
+@router.post("/public/complaints", response_model=CustomerComplaintResponse, status_code=201)
+def create_public_complaint(
+    body: CustomerComplaintCreate,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    _origin(request)
+    if (
+        not settings.agent_customer_token_secret
+        or len(settings.agent_customer_token_secret.strip()) < 32
+        or settings.bff_session_ttl_seconds <= 0
+    ):
+        raise HTTPException(status_code=503, detail="Customer conversation access is not configured.")
+    try:
+        email = normalize_email(body.email)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Enter a valid email address.") from exc
+
+    identity = db.execute(
+        select(Customer.id, Order.id)
+        .join(Order, Order.customer_id == Customer.id)
+        .where(func.lower(Customer.email) == email, Order.id == body.order_id)
+    ).one_or_none()
+    if identity is None:
+        raise HTTPException(status_code=404, detail="Could not verify the customer and order details.")
+    customer_id, order_id = identity
+
+    ticket = ticket_service.create_ticket(
+        db,
+        TicketCreate(
+            customer_id=customer_id,
+            order_id=order_id,
+            subject=body.subject.strip(),
+            description=body.description.strip(),
+        ),
+    )
+    try:
+        agent_session, _ = agent_api.create_session(
+            db, customer_id, ticket.id, secrets.token_urlsafe(24),
+        )
+    except agent_api.AgentAPIError as exc:
+        raise HTTPException(status_code=503, detail="The complaint was created but its conversation could not be started.") from exc
+    try:
+        agent_api.send_message(
+            db,
+            customer_id,
+            agent_session.id,
+            ticket.description,
+            secrets.token_urlsafe(24),
+        )
+    except agent_api.AgentAPIError as exc:
+        raise HTTPException(status_code=503, detail="The complaint was created but its agent workflow could not be started.") from exc
+
+    expires_at = int(datetime.now(timezone.utc).timestamp()) + settings.bff_session_ttl_seconds
+    conversation_token = create_public_conversation_token(
+        customer_id, ticket.id, agent_session.id, expires_at=expires_at,
+    )
+    cookie_path = f"/api/bff/public/agent-sessions/{agent_session.id}"
+    response.set_cookie(
+        key=CUSTOMER_CONVERSATION_COOKIE_NAME,
+        value=conversation_token,
+        httponly=True,
+        secure=settings.bff_session_cookie_secure,
+        samesite="lax",
+        path=cookie_path,
+        max_age=settings.bff_session_ttl_seconds,
+    )
+    return CustomerComplaintResponse(
+        ticket_id=ticket.id,
+        session_id=agent_session.id,
+        expires_at=datetime.fromtimestamp(expires_at, timezone.utc),
+    )
+
+
+@router.get("/public/agent-sessions/{session_id}", response_model=AgentSessionStatus)
+def public_agent_session(
+    session_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    agent_session = _public_agent_session(db, session_id, request)
+    current = db.scalar(select(AgentExecution).where(
+        AgentExecution.session_id == session_id,
+    ).order_by(AgentExecution.id.desc()))
+    return AgentSessionStatus(
+        session=AgentSessionResponse.model_validate(agent_session),
+        current_execution=AgentExecutionResponse.model_validate(current) if current is not None else None,
+    )
+
+
+@router.get("/public/agent-sessions/{session_id}/messages", response_model=AgentConversation)
+def public_agent_messages(
+    session_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    agent_session = _public_agent_session(db, session_id, request)
+    return AgentConversation(
+        session=AgentSessionResponse.model_validate(agent_session),
+        messages=[
+            AgentMessageResponse.model_validate(message)
+            for message in agent_api.get_messages(db, agent_session.customer_id, session_id)
+        ],
+    )
+
+
+@router.post("/public/agent-sessions/{session_id}/messages", response_model=AgentMessageResult)
+def send_public_agent_message(
+    session_id: int,
+    body: AgentMessageCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    _origin(request)
+    agent_session = _public_agent_session(db, session_id, request)
+    try:
+        message, execution, _ = agent_api.send_message(
+            db, agent_session.customer_id, session_id, body.content, body.idempotency_key,
+        )
+    except agent_api.AgentAPIError as exc:
+        raise HTTPException(status_code=503, detail="The agent could not process this message.") from exc
+    result = AgentMessageResult(
+        message=AgentMessageResponse.model_validate(message),
+        execution=AgentExecutionResponse.model_validate(execution),
+    )
+    if execution.status == "failed":
+        raise HTTPException(
+            status_code=503,
+            detail={"message": "Agent execution failed.", "execution_id": execution.id},
+        )
+    if execution.status == "waiting_for_approval":
+        return JSONResponse(status_code=202, content=result.model_dump(mode="json"))
     return result
 
 

@@ -6,6 +6,7 @@ import type { AgentConversation, AgentExecution, Customer, Order, RefundApproval
 
 const mocks = vi.hoisted(() => ({
   authStatus: vi.fn(), login: vi.fn(), logout: vi.fn(),
+  createCustomerComplaint: vi.fn(), customerConversation: vi.fn(), customerSessionStatus: vi.fn(), sendCustomerMessage: vi.fn(),
   customers: vi.fn(), tickets: vi.fn(), ticket: vi.fn(), ticketContext: vi.fn(), customerApprovals: vi.fn(), createRefundApproval: vi.fn(), order: vi.fn(), createSession: vi.fn(),
   conversation: vi.fn(), sessionStatus: vi.fn(), sendMessage: vi.fn(), executions: vi.fn(), execution: vi.fn(),
   cancelExecution: vi.fn(), resumeExecution: vi.fn(), pendingApprovals: vi.fn(), approvalHistory: vi.fn(), approval: vi.fn(), approve: vi.fn(),
@@ -24,6 +25,13 @@ function arrange() {
   mocks.authStatus.mockImplementation(() => response({ authenticated: true, user: { subject: 'admin-1', name: 'Support Admin', email: 'admin@example.test', role: 'admin' }, permissions: { reviewer: true, agent: true }, csrf_token: 'csrf-test' }))
   mocks.login.mockImplementation(() => response({ authenticated: true, user: { subject: 'agent-1', name: 'Support Agent', email: 'agent@example.test', role: 'support_agent' }, permissions: { reviewer: false, agent: true }, csrf_token: 'csrf-test' }))
   mocks.logout.mockImplementation(() => response(undefined))
+  mocks.createCustomerComplaint.mockImplementation(() => response({
+    ticket_id: 42, session_id: 13, expires_at: '2099-01-01T00:00:00Z',
+  }))
+  const customerSession = { id: 13, ticket_id: 42, customer_id: 7, status: 'active' as const, created_at: '', updated_at: '' }
+  mocks.customerConversation.mockImplementation(() => response({ session: customerSession, messages: [] }))
+  mocks.customerSessionStatus.mockImplementation(() => response({ session: customerSession, current_execution: null }))
+  mocks.sendCustomerMessage.mockImplementation(() => response({ message: {}, execution }))
   mocks.customers.mockImplementation(() => response([customer]))
   mocks.tickets.mockImplementation(() => response([ticket]))
   mocks.ticket.mockImplementation(() => response(ticket))
@@ -49,6 +57,68 @@ beforeEach(() => { vi.clearAllMocks(); arrange() })
 afterEach(() => { vi.restoreAllMocks(); window.history.pushState({}, '', '/') })
 
 describe('support dashboard', () => {
+  it('accepts a customer complaint and continues the conversation without staff sign-in', async () => {
+    const userMessage = { id: 40, session_id: 13, role: 'customer' as const, content: 'Please help with the damage.', created_at: '2026-06-15T10:01:00Z' }
+    const assistantMessage = { id: 41, session_id: 13, role: 'assistant' as const, content: 'A support agent will review the damage report.', created_at: '2026-06-15T10:02:00Z' }
+    mocks.customerConversation.mockImplementation(() => response({
+      session: { id: 13, ticket_id: 42, customer_id: 7, status: 'active', created_at: '', updated_at: '' },
+      messages: [userMessage, assistantMessage],
+    }))
+    visit('/customer-support')
+    fireEvent.change(await screen.findByLabelText('Email address'), { target: { value: 'avery@example.test' } })
+    fireEvent.change(screen.getByLabelText('Order number'), { target: { value: '8' } })
+    fireEvent.change(screen.getByLabelText('What is the issue about?'), { target: { value: 'Damaged item' } })
+    fireEvent.change(screen.getByLabelText('Describe your issue'), { target: { value: 'The item arrived damaged.' } })
+    fireEvent.click(screen.getByRole('button', { name: /Submit complaint/i }))
+    expect(await screen.findByText('Conversation for ticket #42')).toBeInTheDocument()
+    expect(mocks.authStatus).not.toHaveBeenCalled()
+    expect(mocks.createCustomerComplaint).toHaveBeenCalledWith({
+      email: 'avery@example.test', order_id: 8,
+      subject: 'Damaged item', description: 'The item arrived damaged.',
+    })
+    fireEvent.change(screen.getByLabelText('Message the support agent'), { target: { value: 'Please help with the damage.' } })
+    fireEvent.click(screen.getByRole('button', { name: /Send message/i }))
+    expect(await screen.findByText('A support agent will review the damage report.')).toBeInTheDocument()
+    expect(mocks.sendCustomerMessage).toHaveBeenCalledWith(
+      13, 'Please help with the damage.', expect.any(String),
+    )
+  })
+
+  it('keeps the customer conversation visible when backend API requests fail', async () => {
+    sessionStorage.setItem('northstar-customer-conversation', JSON.stringify({
+      ticket_id: 42, session_id: 13, expires_at: '2099-01-01T00:00:00Z',
+    }))
+    mocks.customerConversation.mockRejectedValue(new Error('The backend is unavailable.'))
+    mocks.customerSessionStatus.mockRejectedValue(new Error('The backend is unavailable.'))
+
+    visit('/customer-support')
+
+    expect(await screen.findByRole('heading', { name: 'Conversation for ticket #42' })).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('The backend is unavailable.')
+    expect(screen.getByLabelText('Message the support agent')).toBeInTheDocument()
+    expect(mocks.authStatus).not.toHaveBeenCalled()
+  })
+
+  it('shows customer identity validation errors without leaving the complaint page', async () => {
+    mocks.createCustomerComplaint.mockRejectedValue(
+      new Error('Could not verify the customer and order details.'),
+    )
+    visit('/customer-support')
+
+    expect(await screen.findByLabelText('Email address')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'avery@example.test' } })
+    fireEvent.change(screen.getByLabelText('Order number'), { target: { value: '8' } })
+    fireEvent.change(screen.getByLabelText('What is the issue about?'), { target: { value: 'Damaged item' } })
+    fireEvent.change(screen.getByLabelText('Describe your issue'), { target: { value: 'The item arrived damaged.' } })
+    fireEvent.click(screen.getByRole('button', { name: /Submit complaint/i }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Could not verify the customer and order details.',
+    )
+    expect(screen.getByLabelText('Email address')).toBeInTheDocument()
+    expect(mocks.authStatus).not.toHaveBeenCalled()
+  })
+
   it('signs in with an application-managed email and password account', async () => {
     mocks.authStatus.mockImplementation(() => response({
       authenticated: false, user: null, permissions: { reviewer: false, agent: false },
