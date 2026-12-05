@@ -57,6 +57,18 @@ beforeEach(() => { vi.clearAllMocks(); arrange() })
 afterEach(() => { vi.restoreAllMocks(); window.history.pushState({}, '', '/') })
 
 describe('support dashboard', () => {
+  it('shows the public landing page and opens customer support without staff authentication', async () => {
+    visit('/')
+    expect(screen.getByRole('heading', { name: 'Customer Support Resolution Agent' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'How would you like to continue?' })).toBeInTheDocument()
+    expect(screen.getByText('Submit a complaint, track your issue, and communicate with our AI support agent.')).toBeInTheDocument()
+    expect(screen.getByText('Manage customer tickets, investigate issues, review evidence, and handle refund approvals.')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('link', { name: /Continue as Customer/i }))
+    expect(await screen.findByLabelText('Email address')).toBeInTheDocument()
+    expect(mocks.authStatus).not.toHaveBeenCalled()
+  })
+
   it('accepts a customer complaint and continues the conversation without staff sign-in', async () => {
     const userMessage = { id: 40, session_id: 13, role: 'customer' as const, content: 'Please help with the damage.', created_at: '2026-06-15T10:01:00Z' }
     const assistantMessage = { id: 41, session_id: 13, role: 'assistant' as const, content: 'A support agent will review the damage report.', created_at: '2026-06-15T10:02:00Z' }
@@ -124,6 +136,7 @@ describe('support dashboard', () => {
       authenticated: false, user: null, permissions: { reviewer: false, agent: false },
     }))
     visit('/')
+    fireEvent.click(screen.getByRole('link', { name: /Staff Login/i }))
     fireEvent.change(await screen.findByLabelText('Email'), { target: { value: 'agent@example.test' } })
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'correct horse battery' } })
     fireEvent.click(screen.getByRole('button', { name: /Sign in/i }))
@@ -131,8 +144,19 @@ describe('support dashboard', () => {
     expect(mocks.login).toHaveBeenCalledWith('agent@example.test', 'correct horse battery')
   })
 
+  it('redirects unauthenticated staff routes to login without loading protected data', async () => {
+    mocks.authStatus.mockImplementation(() => response({
+      authenticated: false, user: null, permissions: { reviewer: false, agent: false },
+    }))
+    visit('/tickets')
+
+    expect(await screen.findByRole('heading', { name: 'Sign in to your workspace' })).toBeInTheDocument()
+    expect(mocks.tickets).not.toHaveBeenCalled()
+    expect(mocks.authStatus).toHaveBeenCalledOnce()
+  })
+
   it('renders the overview from authorized customer and ticket data', async () => {
-    visit('/')
+    visit('/admin')
     expect(await screen.findByText('Open tickets')).toBeInTheDocument()
     expect(screen.getByText('Delivery has not arrived')).toBeInTheDocument()
     expect(screen.getByText('Avery Chen')).toBeInTheDocument()

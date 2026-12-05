@@ -7,10 +7,10 @@ export function Shell({ children, title }: { children: ReactNode; title: string 
   const auth = useAuth()
   return <div className="app-shell">
     <aside className="sidebar">
-      <Link className="brand" to="/"><span className="brand-mark">N</span><span>northstar<span className="brand-sub">SUPPORT DESK</span></span></Link>
+      <Link className="brand" to="/admin"><span className="brand-mark">N</span><span>northstar<span className="brand-sub">SUPPORT DESK</span></span></Link>
       <div className="nav-label">WORKSPACE</div>
       <nav className="nav-list" aria-label="Main navigation">
-        <NavLink to="/" end className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}><span className="nav-icon">◫</span>Overview</NavLink>
+        <NavLink to="/admin" end className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}><span className="nav-icon">◫</span>Overview</NavLink>
         <NavLink to="/tickets" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}><span className="nav-icon">▤</span>Tickets</NavLink>
         {auth.status?.permissions.reviewer && <NavLink to="/approvals" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}><span className="nav-icon">♧</span>Refund approvals</NavLink>}
       </nav>

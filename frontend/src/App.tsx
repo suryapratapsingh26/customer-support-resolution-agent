@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { BrowserRouter, Link, Route, Routes, useNavigate, useParams } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ApiError } from './api/client'
 import { AuthProvider, useAuth } from './auth/AuthContext'
+import CustomerComplaintPage from './CustomerComplaintPage'
 import { supportApi } from './api/support'
 import { useDashboard } from './hooks/useDashboard'
 import { EmptyState, ErrorState, Loading, PageTitle, Panel, Shell, StatusBadge } from './components/ui'
@@ -405,9 +406,56 @@ function ApprovalsPage() {
 
 function Fact({ label, value }: { label: string; value: ReactNode }) { return <div className="fact"><span>{label}</span><div>{value}</div></div> }
 
+function LandingPage() {
+  return <main className="landing-page">
+    <div className="landing-container">
+      <header className="landing-header">
+        <span className="brand-mark">N</span>
+        <span>Customer Support Resolution Agent</span>
+      </header>
+      <section className="landing-intro">
+        <div className="landing-eyebrow">SUPPORT, MADE SIMPLE</div>
+        <h1>Customer Support Resolution Agent</h1>
+        <p>AI-powered customer support and resolution management.</p>
+      </section>
+      <section className="landing-choices" aria-labelledby="landing-choice-heading">
+        <h2 id="landing-choice-heading">How would you like to continue?</h2>
+        <div className="landing-cards">
+          <article className="landing-card customer-choice">
+            <span className="landing-card-icon" aria-hidden="true">↗</span>
+            <h3>Customer Support</h3>
+            <p>Submit a complaint, track your issue, and communicate with our AI support agent.</p>
+            <Link className="button button-primary landing-button" to="/customer-support">Continue as Customer <span aria-hidden="true">→</span></Link>
+          </article>
+          <article className="landing-card staff-choice">
+            <span className="landing-card-icon" aria-hidden="true">▤</span>
+            <h3>Support Desk</h3>
+            <p>Manage customer tickets, investigate issues, review evidence, and handle refund approvals.</p>
+            <Link className="button button-outline landing-button" to="/admin/login">Staff Login <span aria-hidden="true">→</span></Link>
+          </article>
+        </div>
+      </section>
+      <footer className="landing-footer">Customer care and staff operations, in one place.</footer>
+    </div>
+  </main>
+}
+
 function AppRoutes() {
   const navigate = useNavigate()
-  return <Routes><Route path="/" element={<DashboardPage />} /><Route path="/tickets" element={<TicketsPage />} /><Route path="/tickets/:ticketId" element={<TicketDetailPage />} /><Route path="/approvals" element={<ReviewerRoute><ApprovalsPage /></ReviewerRoute>} /><Route path="*" element={<Shell title="Not found"><PageTitle title="Page not found" subtitle="This workspace page does not exist." action={<button className="button button-primary" onClick={() => navigate('/')}>Back to overview</button>} /></Shell>} /></Routes>
+  const auth = useAuth()
+  const location = useLocation()
+  if (auth.loading) return <Loading label="Checking your secure session" />
+  if (!auth.status?.authenticated && location.pathname !== '/admin/login') {
+    return <Navigate to="/admin/login" replace />
+  }
+  return <Routes>
+    <Route path="/admin/login" element={auth.status?.authenticated ? <Navigate to="/admin" replace /> : <SignInPage />} />
+    <Route path="/admin" element={<DashboardPage />} />
+    <Route path="/tickets" element={<TicketsPage />} />
+    <Route path="/tickets/:ticketId" element={<TicketDetailPage />} />
+    <Route path="/approvals" element={<ReviewerRoute><ApprovalsPage /></ReviewerRoute>} />
+    <Route path="*" element={<Shell title="Not found"><PageTitle title="Page not found" subtitle="This workspace page does not exist." action={<button className="button button-primary" onClick={() => navigate('/admin')}>Back to overview</button>} /></Shell>} />
+  </Routes>
 }
 
 function ReviewerRoute({ children }: { children: ReactNode }) {
@@ -428,11 +476,14 @@ function SignInPage() {
 }
 
 function AuthenticatedApp() {
-  const auth = useAuth()
-  if (auth.loading) return <Loading label="Checking your secure session" />
-  if (auth.error && !auth.status) return <SignInPage />
-  if (!auth.status?.authenticated) return <SignInPage />
-  return <BrowserRouter><AppRoutes /></BrowserRouter>
+  return <AuthProvider><AppRoutes /></AuthProvider>
 }
 
-export default function App() { return <AuthProvider><AuthenticatedApp /></AuthProvider> }
+function AppContent() {
+  const location = useLocation()
+  if (/^\/customer-support\/?$/.test(location.pathname)) return <CustomerComplaintPage />
+  if (location.pathname === '/') return <LandingPage />
+  return <AuthenticatedApp />
+}
+
+export default function App() { return <BrowserRouter><AppContent /></BrowserRouter> }

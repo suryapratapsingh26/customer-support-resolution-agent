@@ -19,3 +19,22 @@
  .signin-button{width:100%;margin-top:8px}
  .signin-card>small{display:block;margin-top:20px;color:#8b96a4;font-size:10px;line-height:1.5}
  @media(max-width:560px){.signin-page{padding:16px}.signin-card{padding:27px 22px}.signin-card h1{font-size:24px}}
+
+ .landing-page{min-height:100vh;padding:32px 24px;background:#f5f7fb;color:var(--ink)}
+ .landing-container{width:min(100%,1000px);min-height:calc(100vh - 64px);margin:0 auto;display:flex;flex-direction:column}
+ .landing-header{display:flex;align-items:center;gap:12px;color:var(--navy);font-size:14px;font-weight:700}
+ .landing-header .brand-mark{width:38px;height:38px}
+ .landing-intro{padding:clamp(54px,10vh,100px) 0 42px;text-align:center}
+ .landing-eyebrow{margin-bottom:13px;color:var(--blue);font-size:10px;font-weight:700;letter-spacing:1.6px}
+ .landing-intro h1{margin:0;color:var(--navy);font:800 clamp(30px,5vw,44px)/1.15 Manrope,sans-serif;letter-spacing:-1.3px}
+ .landing-intro p{margin:15px 0 0;color:var(--muted);font-size:15px;line-height:1.6}
+ .landing-choices h2{margin:0 0 20px;text-align:center;color:#344254;font:700 19px Manrope,sans-serif}
+ .landing-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+ .landing-card{min-height:245px;padding:26px;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 3px 12px #1c2d4208;display:flex;flex-direction:column;align-items:flex-start}
+ .landing-card-icon{width:34px;height:34px;display:grid;place-items:center;margin-bottom:16px;border-radius:9px;background:#edf2ff;color:var(--blue);font-size:18px;font-weight:700}
+ .staff-choice .landing-card-icon{background:#eef1f5;color:#516174}
+ .landing-card h3{margin:0;color:var(--navy);font:700 17px Manrope,sans-serif}
+ .landing-card p{max-width:390px;margin:9px 0 23px;color:var(--muted);font-size:13px;line-height:1.65}
+ .landing-button{min-height:39px;margin-top:auto}
+ .landing-footer{margin-top:auto;padding-top:48px;text-align:center;color:#929cab;font-size:10px}
+ @media(max-width:640px){.landing-page{padding:22px 16px}.landing-container{min-height:calc(100vh - 44px)}.landing-intro{padding:64px 0 34px}.landing-choices h2{font-size:17px}.landing-cards{grid-template-columns:1fr;gap:12px}.landing-card{min-height:215px;padding:22px}.landing-footer{padding-top:32px}}
