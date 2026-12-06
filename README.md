@@ -1,94 +1,52 @@
 # Customer Support Resolution Agent
 
-An agentic AI system that investigates customer support issues, retrieves relevant business policies, proposes resolutions, executes approved actions, and records verified outcomes.
+An AI-assisted support application for validating customer complaints, investigating tickets, retrieving relevant policies, and managing human-reviewed resolutions.
 
-## Project Status
+## Key capabilities
 
-🚧 In development
+- Public complaint intake verifies the customer's email and order ID against the existing customer/order relationship before creating a ticket.
+- Customers can continue the conversation through a session-scoped, HttpOnly cookie.
+- Staff sign in with application-managed accounts and role-based, customer-scoped permissions.
+- LangGraph workflows combine ticket, order, payment, and shipment context with policy retrieval to produce structured recommendations.
+- Refund requests are validated in application code and require an authorized human review before execution.
+- Ticket, message, execution, and approval state is persisted in PostgreSQL. Payment and shipping integrations are repository mocks.
 
-## Overview
+## How it works
 
-This project simulates a customer support system for a fictional online electronics retailer.
-
-The system will handle customer issues such as:
-
-- Order status
-- Refund requests
-- Damaged items
-
-The goal is to demonstrate how an AI agent can work with business data, policies, APIs, and human approval while keeping sensitive actions controlled and auditable.
-
-## Tech Stack
-
-- Python
-- LangGraph
-- FastAPI
-- PostgreSQL
-- ChromaDB with local embeddings
-- Application-managed email/password accounts
-- Docker
+1. A customer submits an email, order ID, and complaint. The backend verifies ownership before creating a ticket and agent session.
+2. The agent workflow gathers authorized support context, retrieves relevant policy excerpts, and generates a recommendation.
+3. The customer can read the initial response, view workflow status, and send follow-up messages.
+4. Staff manage tickets and review refund requests. Refund execution is separate from the AI recommendation and requires approval.
 
 ## Architecture
 
-The system will consist of:
+```mermaid
+flowchart LR
+  Browser[Customer or staff] --> Frontend[React application]
+  Frontend -->|same-origin /api/bff| BFF[FastAPI BFF]
+  BFF --> DB[(PostgreSQL)]
+  BFF --> Workflow[LangGraph resolution workflow]
+  Workflow --> RAG[Knowledge retrieval]
+  RAG --> Chroma[(ChromaDB)]
+  Workflow --> LLM[OpenAI-compatible LLM]
+  BFF --> Services[Mock payment and shipping services]
+  Reviewer[Authorized staff reviewer] --> BFF
+```
 
-- **FastAPI** — API layer and request handling
-- **LangGraph** — Agent workflow orchestration
-- **PostgreSQL** — Application data, workflow state, approvals, and audit records
-- **RAG** — Retrieval of applicable support policies
-- **Mock Services** — Simulated payment, shipping, and ticketing APIs
+The browser uses the BFF for authenticated staff operations and public customer conversations. The backend enforces customer ownership and staff permissions.
 
-## Key Principles
+## Technology stack
 
-The project separates AI reasoning from business-critical execution.
-
-The AI can:
-
-- Investigate customer issues
-- Retrieve relevant information
-- Retrieve applicable policies
-- Propose resolutions
-
-Application code is responsible for:
-
-- Authentication and authorization
-- Ownership checks
-- Financial calculations
-- Eligibility enforcement
-- Approval validation
-- External API execution
-- Retry and idempotency controls
-- State transitions
-
-## Initial Scope
-
-The first version will:
-
-- Use synthetic customer and business data
-- Support one store and one currency
-- Require human approval for refunds
-- Use mock payment and shipping services
-- Support one customer issue per workflow
-- Keep customer communication inside the demo application
-
-Complex cases such as chargebacks, fraud adjudication, and partial returns are outside the initial scope.
-
-## Project Goals
-
-The project aims to demonstrate:
-
-1. Agentic workflow design
-2. API and system integration
-3. Retrieval-augmented generation
-4. Human-in-the-loop approval
-5. Safe execution of financial actions
-6. Idempotent and recoverable workflows
-7. Auditable system behavior
-8. Evaluation based on verified business outcomes
+- **Frontend:** React, TypeScript, Vite
+- **Backend:** Python, FastAPI, SQLAlchemy, Alembic
+- **Data:** PostgreSQL; ChromaDB for knowledge vectors
+- **AI:** LangGraph and `sentence-transformers/all-MiniLM-L6-v2`; configurable OpenAI-compatible LLM
+- **Local deployment:** Docker Compose, Nginx
+- **Production deployment:** Vercel frontend, Render API and PostgreSQL
 
 ## Knowledge retrieval (RAG)
 
-The knowledge service indexes Markdown, plain text, and text-based PDFs. It extracts and normalizes text, splits it into overlapping chunks, embeds chunks locally with `sentence-transformers/all-MiniLM-L6-v2`, and persists vectors plus source metadata in a ChromaDB collection. Query text uses the same model. Search results include similarity distance and source metadata; context assembly labels each excerpt with its document and category for later grounded agent answers.
+Document ingestion supports Markdown, plain text, and text-based PDFs. The knowledge service extracts and normalizes text, splits it into overlapping chunks, and embeds each chunk locally with `sentence-transformers/all-MiniLM-L6-v2`. ChromaDB persists the vectors and source metadata. Queries use the same embedding model; similarity retrieval returns matching excerpts and metadata, and context assembly labels each excerpt with its source document and category for grounded agent responses.
 
 ```mermaid
 flowchart LR
@@ -101,246 +59,71 @@ flowchart LR
   F --> G[Source-labelled context]
 ```
 
-### Add and index knowledge
+Place `.md`, `.txt`, or text-based `.pdf` files under `knowledge_base/`, preferably in category subdirectories such as `refunds/` or `shipping/`. Scanned PDFs require OCR, which is not included. Index the configured directory with:
 
-Put `.md`, `.txt`, or text-based `.pdf` files under `knowledge_base/`. Use a category subdirectory such as `refunds/`, `shipping/`, or `faqs/`; the subdirectory name becomes the searchable category. The sample files are explicitly marked as synthetic demonstration policies. Scanned PDFs require OCR, which is not included.
-
-Configure `KNOWLEDGE_BASE_DIR`, `CHROMA_PERSIST_DIR`, `CHROMA_COLLECTION_NAME`, `EMBEDDING_MODEL_NAME`, `EMBEDDING_DEVICE`, `KNOWLEDGE_CHUNK_SIZE`, `KNOWLEDGE_CHUNK_OVERLAP`, `KNOWLEDGE_TOP_K`, and `KNOWLEDGE_CONTEXT_MAX_CHARS` through the environment. Defaults use the repository's `knowledge_base/`, `.data/chroma/`, and the local MiniLM model. The first embedding run needs the model available in the local Hugging Face cache (otherwise the library downloads it).
-
-Run ingestion as often as needed; unchanged content hashes are skipped and changed files replace their existing chunks:
-
-```powershell
-python -m pip install -e .
-python scripts/ingest_knowledge_base.py
+```sh
+docker compose exec backend python scripts/ingest_knowledge_base.py
 ```
 
-Example API calls (server: `uvicorn app.main:app --reload`):
+The first embedding run may download the model. Knowledge settings are configurable with `KNOWLEDGE_BASE_DIR`, `CHROMA_PERSIST_DIR`, `CHROMA_COLLECTION_NAME`, `EMBEDDING_MODEL_NAME`, `EMBEDDING_DEVICE`, `KNOWLEDGE_CHUNK_SIZE`, `KNOWLEDGE_CHUNK_OVERLAP`, `KNOWLEDGE_TOP_K`, and `KNOWLEDGE_CONTEXT_MAX_CHARS`.
 
-```http
-POST /api/v1/knowledge/ingest
-Content-Type: application/json
+## Getting started
 
-{"filename": "refunds/refund-eligibility.md"}
+### Docker Compose
+
+Prerequisite: Docker Engine with Docker Compose v2.
+
+```sh
+cp .env.example .env
+# Replace every REPLACE_* value with a distinct local secret; set LLM_API_KEY for AI resolutions.
+docker compose up --build -d
+docker compose exec backend python -m app.auth.cli create-admin --email admin@example.com --name "Support Admin"
 ```
 
-Omit the body to ingest the configured directory. Other endpoints are `GET /api/v1/knowledge/documents`, `GET /api/v1/knowledge/documents/{document_id}`, `DELETE /api/v1/knowledge/documents/{document_id}`, and `POST /api/v1/knowledge/search` with `{"query":"When will an approved refund arrive?","top_k":5,"category":"refunds"}`. Search responses contain source-labelled context and chunk distances, never embedding vectors or absolute source paths.
+Enter the administrator password at the prompt, then open <http://localhost:8080>. Compose starts PostgreSQL, runs `alembic upgrade head` through its one-shot migration service, and starts the API and frontend. Local Compose data is stored in named volumes.
 
-Run the project test suite with `python -m pytest`. Unit tests use fake embedders/stores; the Chroma persistence integration test runs when ChromaDB is installed. A semantic end-to-end test can use a locally cached model when `RUN_REAL_EMBEDDING_TESTS=1`.
+### Host development
 
-## Resolution recommendation workflow
+For a host-run backend, use Python 3.11 or newer and a reachable PostgreSQL database. Copy `.env.example` to `.env` and set `DATABASE_URL` for that database.
 
-`POST /api/v1/tickets/{ticket_id}/resolution-recommendation` invokes a LangGraph `StateGraph`. Its nodes load the ticket, gather customer/order/item/payment/refund/shipment context, classify the issue and note missing records, search the existing knowledge service, ask the configured LLM for a recommendation, and validate the structured response. A missing ticket ends at the conditional ticket-input branch and returns HTTP 404. Provider, retrieval, or workflow failures return HTTP 503.
-
-The recommendation is advisory. The graph has no payment, refund, order, shipment, or ticket mutation calls. The model is instructed not to decide refund eligibility or authoritative amounts, and the workflow always sets `human_review_recommended` to true. Returned policy sources retain chunk IDs and available document metadata.
-
-The LLM adapter uses an OpenAI-compatible Chat Completions endpoint. Configure `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`, and `LLM_TIMEOUT_SECONDS`; `LLM_BASE_URL` defaults to `https://api.openai.com/v1`, model defaults to `gpt-4o-mini`, and no key is required for the rest of the application. Copy `.env.example` to `.env` and supply a key locally. The API key is never returned to clients or included in application error messages.
-
-Example:
-
-```http
-POST /api/v1/tickets/42/resolution-recommendation
+```sh
+python -m pip install -e ".[dev]"
+alembic upgrade head
+uvicorn app.main:app --reload
 ```
 
-The response includes `ticket_id`, `issue_category`, `issue_summary`, `customer_context_summary`, `retrieved_knowledge_sources`, `proposed_resolution`, `explanation`, `confidence_score`, `missing_information`, `human_review_recommended`, `action_required`, and `required_action`. Refund tickets set `action_required=true` and `required_action=refund_approval_review`; the recommendation graph pauses at this handoff and cannot execute the refund. Run the workflow tests with `python -m pytest tests/unit/test_agent_workflow.py`; these use an injected fake LLM and do not call a provider.
+Run the frontend in a second terminal:
 
-## Agent tools and refund approvals
-
-Validated read-only support tools are in `app/tools/support.py`: customer/order lookup, payment and refund history, shipment tracking, deterministic refundable-balance checks, and order/shipping action preparation. Lookups verify the customer owns the order and associated ticket/payment/shipment. The order and shipping preparation tools only return proposals because no corresponding mutation services exist.
-
-Refund approvals are persisted in `refund_approvals` and move through `pending -> approved -> executed` or `pending -> rejected`. A payment may have only one active (pending or approved) approval at a time. Create and review requests using the following operator endpoints:
-
-| Method and path | Purpose |
-| --- | --- |
-| `POST /api/v1/refund-approvals/tickets/{ticket_id}` | Create a pending request with `order_id`, `payment_id`, `requested_amount`, `policy_basis`, and `reason` |
-| `GET /api/v1/refund-approvals/pending` | List pending requests |
-| `GET /api/v1/refund-approvals/{approval_id}` | View a request |
-| `POST /api/v1/refund-approvals/{approval_id}/approve` | Approve with `{"confirm_policy_review": true}` |
-| `POST /api/v1/refund-approvals/{approval_id}/reject` | Reject with `{"reason": "..."}` |
-| `POST /api/v1/refund-approvals/{approval_id}/execute` | Resume the DB-backed workflow; runs only after approval |
-| `GET /api/v1/refund-approvals/{approval_id}/execution` | View the resulting refund |
-
-Direct `/api/v1/refund-approvals` request and review routes require separate `X-Approval-Request-Token` and `X-Approval-Token` service credentials, recorded with distinct configured actor IDs. This is machine-to-machine access only; the dashboard BFF uses the logged-in application's role, CSRF token, and database-enforced customer grants. The requester cannot approve their own request. Request amounts must come from trusted support/customer input, never LLM-generated amounts. Keep service credentials in the backend environment, never in the browser.
-
-The allowed `policy_basis` values are `unused_original_packaging`, `faulty_item`, `incorrect_item`, `partial_return`, `missing_item`, and `price_adjustment`. Approval creation, approval, and execution recheck ticket/order/payment ownership, successful payment status, and remaining captured balance in application code. For `unused_original_packaging`, the application enforces the 30-day delivery window; for `faulty_item` and `incorrect_item`, it enforces 90 days using the earliest recorded shipment delivery timestamp as a conservative order-level proxy. The schema does not link items to shipments or record return receipt/item condition, so the approving operator must explicitly confirm manual policy review. The approved request amount is checked against the current refundable balance again at execution. The execution transaction creates the refund and marks the approval executed together, uses an approval-scoped idempotency key, and leaves the approval approved if execution fails. The LLM cannot approve a refund or supply its authoritative amount. Refund recommendations use a fixed review handoff; a separate LangGraph resume graph re-reads persistent approval status and cannot resume from stale in-memory state.
-
-Run approval/tool tests with `python -m pytest tests/unit/test_refund_approvals.py tests/unit/test_support_tools.py tests/api/test_refund_approvals_api.py`. Run the complete test suite with `python -m pytest`.
-
-## Customer support agent API
-
-The conversation API persists sessions, customer/assistant messages, execution state, and the structured recommendation (including retrieved policy citations) in `agent_sessions`, `agent_messages`, and `agent_executions`. A session is bound to one ticket and customer. Session creation and every customer-facing route validate that relationship. Internal requests require both `X-Agent-API-Key` and a short-lived `X-Agent-Customer-Token`; the BFF creates the scoped token only after validating the signed-in user's database-backed customer grant. The API rejects tokens scoped to a different path customer ID, so the service key alone cannot select arbitrary customer records. Keep the signing secret backend-only.
-
-| Method and path | Purpose |
-| --- | --- |
-| `POST /api/v1/customers/{customer_id}/tickets/{ticket_id}/agent-sessions` | Create or idempotently retrieve a session with `{"idempotency_key":"session-..."}` |
-| `GET /api/v1/customers/{customer_id}/agent-sessions/{session_id}` | Read session and active execution status |
-| `GET /api/v1/customers/{customer_id}/agent-sessions/{session_id}/messages` | Read conversation history |
-| `POST /api/v1/customers/{customer_id}/agent-sessions/{session_id}/messages` | Submit `{"content":"Where is my order?","idempotency_key":"message-..."}` and run the recommendation workflow |
-| `GET /api/v1/customers/{customer_id}/agent-executions/{execution_id}` | Read an execution |
-| `GET /api/v1/customers/{customer_id}/tickets/{ticket_id}/agent-executions` | List ticket executions |
-| `POST /api/v1/customers/{customer_id}/agent-executions/{execution_id}/cancel` | Cancel an eligible execution |
-| `POST /api/v1/agent-executions/{execution_id}/resume` | Resume after review with `{"approval_id":123}`; requires the approval operator credential |
-
-Supply both scope headers on session, message, read, and cancellation requests. Creation returns 201 (200 for an idempotent replay); message submission returns 200 after a recommendation, 202 while waiting for approval, and 503 with an execution ID if processing failed. A waiting response contains an action proposal only; it does not create an approval or execute a refund. Create and review the refund using the existing `/api/v1/refund-approvals` endpoints, then resume using its persistent approval ID. Resume reloads and verifies that approval in the existing refund workflow; only that service can execute a refund.
-
-Executions move through `pending -> running -> completed`, `waiting_for_approval`, or `failed`; a failed execution can be retried by resubmitting through a new message, while eligible executions can be cancelled. A session allows one active execution at a time. Idempotency keys prevent duplicate session creation and message processing. A cancelled in-flight recommendation will not overwrite the cancellation when it returns. Cancellation does not interrupt an approved refund transaction. Ticket status is never changed by this API.
-
-Example:
-
-```http
-POST /api/v1/customers/7/tickets/42/agent-sessions
-X-Agent-API-Key: <configured service secret>
-X-Agent-Customer-Token: <signed token scoped to customer 7>
-Content-Type: application/json
-
-{"idempotency_key":"session-customer-7-001"}
-```
-
-```http
-POST /api/v1/customers/7/agent-sessions/15/messages
-X-Agent-API-Key: <configured service secret>
-X-Agent-Customer-Token: <signed token scoped to customer 7>
-Content-Type: application/json
-
-{"content":"My order has not arrived.","idempotency_key":"message-customer-7-001"}
-```
-
-The message response includes the persisted message, structured recommendation, source metadata/excerpts, execution status, proposed action, approval reference when resumed, and sanitized error information. The conversation API uses the existing recommendation graph and read-only support tools; the LLM has no mutation tool access. Run agent service tests with `python -m pytest tests/unit/test_agent_api_service.py tests/unit/test_agent_workflow.py`.
-
-## Customer support dashboard
-
-The React, TypeScript, and Vite application lives in `frontend/`. It is organized into route pages in `src/App.tsx`, shared layout/status components in `src/components/`, typed API services in `src/api/`, dashboard loading logic in `src/hooks/`, and shared backend contracts in `src/types.ts`. The interface includes an overview, searchable/status-filtered ticket queue, authenticated ticket/customer/order/payment/refund/shipment context, a persistent agent conversation with saved recommendation citations and execution refresh/cancellation, a customer-scoped refund request/history view, and a reviewer workspace for approval history, decisions, execution, and verified results.
-
-Install and run it from the frontend directory:
-
-```powershell
+```sh
 cd frontend
-npm install
+npm ci
 npm run dev
+```
+
+The Vite proxy uses the deployed Render API by default. To use the local API, set `BFF_TARGET=http://127.0.0.1:8000` before starting Vite and include `http://localhost:5173` in `BFF_TRUSTED_ORIGINS`.
+
+Use the interactive `python -m app.auth.cli create-admin --email admin@example.com --name "Support Admin"` command to provision the first administrator; there is no public registration flow. Create scoped staff accounts with:
+
+```sh
+python -m app.auth.cli create-user --email agent@example.com --name "Support Agent" --role support_agent --customer-ids 1,2
+```
+
+## Testing
+
+```sh
+python -m pytest
+cd frontend
+npm ci
 npm test
 npm run build
 ```
 
-The dashboard uses the same-origin FastAPI BFF under `/api/bff`. Users sign in with an application-managed email and password; passwords are stored as salted scrypt hashes. Login creates a random opaque session whose hash is stored in PostgreSQL. The browser receives only an HttpOnly session cookie and a CSRF token; the cookie is Secure in production, SameSite=Lax, and expires with the database session. Logout revokes the database session. There is no public registration endpoint or external identity-provider dependency.
+Backend tests use isolated test databases and mock external AI/payment/shipping services where appropriate. The frontend build runs the TypeScript project checks before Vite builds production assets.
 
-The database stores each user's role (`admin`, `support_agent`, or `support_reviewer`) and customer grants in `user_customer_access`. These values are loaded from PostgreSQL for each authenticated request; customer IDs and roles supplied by a browser are never authorization inputs. Administrators can access all customer records; support agents and reviewers can only access explicitly assigned customers. Reviewers can only see and act on approvals for those customers. An administrator may create accounts with the backend CLI:
+## Deployment
 
-```powershell
-python -m app.auth.cli create-admin --email admin@example.com --name "Support Admin"
-python -m app.auth.cli create-user --email agent@example.com --name "Support Agent" --role support_agent --customer-ids 1,2
-python -m app.auth.cli create-user --email reviewer@example.com --name "Support Reviewer" --role support_reviewer --customer-ids 1,2
-```
+The Vercel frontend rewrites `/api/bff/*` to the Render FastAPI service; browser requests remain same-origin. The production frontend uses `/api/bff` as its API base, so Vercel needs no backend credentials.
 
-The commands prompt for the password without putting it in shell history. `create-admin` refuses to run once an administrator exists. Account creation is intentionally restricted to an operator with backend/database access; no user-supplied role or customer assignment is accepted by the login API.
+Configure Render with its PostgreSQL `DATABASE_URL`, `ENVIRONMENT=production`, the exact Vercel origin in `BFF_TRUSTED_ORIGINS`, `BFF_SESSION_COOKIE_SECURE=true`, and the backend service, signing, approval, and LLM settings documented in `.env.example`. Production startup requires distinct server-side credentials and an `LLM_API_KEY`; never put these values in `VITE_*` variables. Run `alembic upgrade head` once during a controlled release before creating the initial administrator.
 
-Configure `BFF_TRUSTED_ORIGINS` to the exact dashboard origin(s), `BFF_SESSION_TTL_SECONDS` for session lifetime, and `BFF_SESSION_COOKIE_NAME` as needed. Set `BFF_SESSION_COOKIE_SECURE=true` in production and serve the frontend over HTTPS. For local HTTP development only, use `BFF_SESSION_COOKIE_SECURE=false` and the local dashboard origin. `frontend/.env.example` uses the same-origin `/api/bff` base path; Vite proxies that path to the local API. Do not expose internal `/api/v1` service endpoints directly to untrusted clients.
-
-The BFF provides `/auth/status`, `POST /auth/login`, and `POST /auth/logout`; customer-authorized ticket context, agent-session and execution routes, customer-scoped refund request/history routes, and reviewer approval workflows. Every state-changing BFF call requires the session CSRF token and a trusted origin. The agent proposes a review handoff only; staff provide request amount/reason, deterministic services validate eligibility, a different authorized reviewer approves, and execution uses the existing idempotent refund service.
-
-The internal `/api/v1` routes retain their existing server-to-server credentials (`BACKEND_SERVICE_API_KEY`, `AGENT_API_KEY`, `AGENT_CUSTOMER_TOKEN_SECRET`, and approval service credentials). These are not end-user authentication and must remain backend-only; never place them in `VITE_*` variables or browser storage.
-
-### Vercel + Render deployment
-
-The existing Vercel rewrite in `frontend/vercel.json` sends `/api/bff/*` to `https://customer-support-resolution-agent-kmr7.onrender.com/api/bff/*`. Browser requests stay same-origin at `https://customer-support-resolution-agent-six.vercel.app`, allowing the BFF session cookie to work through the rewrite. Keep `VITE_API_BASE_URL=/api/bff` (the frontend default); no backend secrets or direct Render API URL belong in Vercel build variables.
-
-Configure the Render web service with `ENVIRONMENT=production`, its Render PostgreSQL `DATABASE_URL`, `BFF_TRUSTED_ORIGINS=["https://customer-support-resolution-agent-six.vercel.app"]`, `BFF_SESSION_COOKIE_SECURE=true`, and `BFF_SESSION_TTL_SECONDS=28800`. The application accepts Render's `postgres://` and `postgresql://` URL schemes and normalizes them to psycopg. Also configure distinct random secrets of at least 32 characters for `BACKEND_SERVICE_API_KEY`, `AGENT_API_KEY`, `AGENT_CUSTOMER_TOKEN_SECRET`, `APPROVAL_API_KEY`, and `APPROVAL_REQUEST_API_KEY`; set distinct `APPROVAL_ACTOR_ID` and `APPROVAL_REQUEST_ACTOR_ID`; and set `LLM_API_KEY`. `LLM_MODEL`, `LLM_BASE_URL`, `LLM_TIMEOUT_SECONDS`, and the knowledge/embedding settings are optional when their defaults are suitable. `.env.example` lists local settings and defaults.
-
-After deploying the backend code, run `alembic upgrade head` once against the existing Render PostgreSQL database, then create the initial account through an interactive Render Shell with `python -m app.auth.cli create-admin --email ... --name ...`. This migration only adds `users`, `user_customer_access`, and `auth_sessions`; it does not delete or rewrite customers, orders, tickets, approvals, agent history, or existing data. The old OIDC migration remains in the migration history, but its tables are no longer used and are deliberately not dropped. Existing OIDC sessions do not become application accounts; provision users explicitly.
-
-Remove obsolete `OIDC_*` variables from Render. Keep `BFF_*`, backend service secrets, and LLM settings as described above. Vercel needs no authentication secrets; retain the rewrite and set only `VITE_API_BASE_URL=/api/bff` if overriding the default. If Chroma knowledge vectors must survive Render instance replacement, attach a persistent disk at the configured `CHROMA_PERSIST_DIR` and ensure the knowledge base is available to the backend; otherwise re-ingest the policy documents after replacement.
-
-Do not run migrations against production as an experiment. Take or verify a PostgreSQL backup first, run the single additive migration during a controlled release, and retain the prior application image for rollback. Rolling back application code does not require deleting the new auth tables.
-
-Frontend tests cover dashboard rendering, ticket search/filtering and context, agent session/message and citation display, refund request and history, approval/rejection/execution, and authentication/error handling. Run `npm test` and `npm run build` from `frontend/`. The backend suite remains `python -m pytest` from the repository root.
-
-## Container deployment and operations
-
-### Architecture and prerequisites
-
-The backend container runs FastAPI/Uvicorn as an unprivileged `app` user. The frontend container builds the Vite application and serves it with Nginx; Nginx forwards same-origin `/api/` requests to the backend, so browser code receives no backend credentials. PostgreSQL is on a data-only internal network and its data is stored in a named volume. A one-shot `migrate` service runs Alembic after PostgreSQL is healthy and before the API service starts; API replicas never run migrations at startup. The API connects with a restricted runtime role; only the migration job uses the schema-owner role, and a separate bootstrap account initializes the roles on a fresh Compose volume. Chroma vectors and the Hugging Face model cache use separate persistent volumes.
-
-Requirements: Docker Engine with the Compose v2 plugin, and OpenSSL for generating local secrets. For production, use the Vercel frontend, Render FastAPI service, Render PostgreSQL, HTTPS, and an LLM provider. Payment and shipping are still repository mocks.
-
-### Local Compose startup
-
-```sh
-cp .env.example .env
-openssl rand -hex 32 # create separate values for POSTGRES_PASSWORD and each server credential
-# Edit .env: use a different generated value for every REPLACE_* entry.
-docker compose up --build -d
-docker compose ps
-```
-
-Open `http://localhost:8080`. Run `docker compose exec backend python -m app.auth.cli create-admin --email admin@example.com --name "Support Admin"` and enter the password at the prompt. After seeding customers, provision support-agent/reviewer users with their customer grants using `create-user`. For developer-only, host-run API use, install with `python -m pip install -e ".[dev]"`, set `DATABASE_URL` to a separately installed/local PostgreSQL instance, then run `uvicorn app.main:app --reload`; run the frontend separately with `cd frontend && npm ci && npm run dev`. The Vite development proxy targets `http://127.0.0.1:8000` unless `BFF_TARGET` is set. Compose does not publish PostgreSQL on a host port.
-
-### Environment and production configuration
-
-`.env.example` documents all application settings and contains placeholders, not usable secrets. Keep `.env` out of source control. At minimum production requires:
-
-- `DATABASE_URL` using `postgresql+psycopg` and a reachable PostgreSQL server.
-- Independent random values of at least 32 characters for `BACKEND_SERVICE_API_KEY`, `AGENT_API_KEY`, `AGENT_CUSTOMER_TOKEN_SECRET`, `APPROVAL_API_KEY`, and `APPROVAL_REQUEST_API_KEY`. The configuration validator rejects reused service secrets and identical requester/reviewer identities.
-- Distinct `APPROVAL_ACTOR_ID` and `APPROVAL_REQUEST_ACTOR_ID`, an `LLM_API_KEY`, and an HTTPS `LLM_BASE_URL`.
-- `BFF_SESSION_COOKIE_SECURE=true` and `BFF_TRUSTED_ORIGINS` containing only exact HTTPS dashboard origins. Terminate TLS at a trusted ingress; expose the dashboard publicly and keep backend/PostgreSQL ports private. Do not place any server credential in a `VITE_*` variable.
-
-Non-development startup fails if required values are missing or insecure. Local Compose defaults to development mode and HTTP only; never use that mode for an internet-facing deployment. Configure `ENVIRONMENT=production`, HTTPS trusted origins, and the secure cookie flag in the deployment secret manager. Render `postgres://` and `postgresql://` database URLs are normalized to the psycopg driver. Use hex-encoded database passwords for local Compose URLs.
-
-### Migrations and schema validation
-
-Never run migrations against an existing production database as an experiment. Back it up first, then run the one-shot migration job during a controlled release:
-
-```sh
-docker compose run --rm migrate
-# or, from a configured Python environment:
-alembic upgrade head
-```
-
-Compose runs the job once before starting this stack's backend. In multi-replica deployments, run the migration job once in the release pipeline before scaling/restarting API replicas. The app does not auto-migrate. To validate the full migration graph on a disposable, initially empty PostgreSQL database, use a database name ending in `_migration_test`:
-
-```sh
-$env:MIGRATION_TEST_DATABASE_URL='postgresql+psycopg://user:password@localhost:5432/customer_support_migration_test'
-python scripts/validate_migrations.py
-```
-
-The script refuses an existing application schema, applies all revisions, checks critical tables/indexes/foreign keys/JSON type, downgrades the latest revision, then reapplies head. CI runs this against a fresh PostgreSQL service. SQLite unit/API tests do not substitute for this database-specific check.
-
-### Backups, restores, and application rollback
-
-For Compose, create a logical backup before upgrading:
-
-```sh
-docker compose exec -T db pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB" > support-$(date +%F-%H%M%S).dump
-```
-
-Restore into a separately provisioned database first, verify it, and then direct the application at that database. For the Compose demo, run backup and restore commands with the bootstrap account from the database container; production managed PostgreSQL should use its backup/PITR tooling:
-
-```sh
-docker compose exec -T db pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists < support-backup.dump
-```
-
-Treat restore as destructive to the selected target database: confirm its name and contents before running `--clean`. Prefer managed PostgreSQL snapshots/PITR for production and test restores regularly. The Compose bootstrap superuser is `POSTGRES_USER`; its password is only used by the database service and is not passed to the API or migration containers. The runtime user is `APP_DB_USER`; Alembic connects as `MIGRATION_DB_USER`. Existing volumes are not reinitialized, so provision and grant these roles explicitly when adopting an existing database. Roll back an application deployment by redeploying the prior immutable image. Do not automatically downgrade a production schema: forward-fix or restore a tested backup unless the specific migration's downgrade has been reviewed against data written by the newer app.
-
-### Health, logs, and shutdown
-
-- `GET /health/live` reports process liveness without exposing configuration.
-- `GET /health/ready` executes `SELECT 1`; it returns a generic 503 while PostgreSQL is unavailable.
-- Legacy `GET /health` remains a liveness alias.
-- Backend logs are structured JSON with timestamp, level, logger, and message. Request bodies, cookies, authorization headers, and exception payloads are not added by the application logger. Uvicorn handles SIGTERM and graceful worker shutdown; the app disposes its SQLAlchemy engine at shutdown.
-
-Check a local stack with `docker compose ps` and `curl -fsS http://localhost:8080/health/ready`. Troubleshoot failed startup with `docker compose logs db migrate backend frontend`; redact credentials and customer data before sharing logs. A failed migration blocks backend startup by design. After changing environment values, recreate the affected services (`docker compose up -d --force-recreate backend frontend`).
-
-### Automated validation and real-infrastructure status
-
-Run backend unit/API tests with `python -m pytest -q`, Python compilation with `python -m compileall -q app migrations tests scripts`, frontend tests/build with `cd frontend && npm ci && npm test && npm run build`, and Compose parsing with `docker compose config --quiet`. The GitHub Actions workflow runs backend tests and compilation, PostgreSQL migration upgrade/downgrade/re-upgrade validation, plus frontend tests and production build.
-
-The BFF dashboard workflow tests use a test database and mock the LLM response; authentication tests use a test database and exercise password verification, sessions, role checks, and customer grants. Payment/shipping operations use local mock services. Only the PostgreSQL migration job uses a real PostgreSQL server in CI. No real LLM account, payment processor, carrier service, or production environment is exercised by those tests.
-
-### Production limitations and release checklist
-
-Before deployment, the operator must configure HTTPS, secret-manager values, a production LLM endpoint, PostgreSQL backup/restore, monitoring/alerting, and payment/shipping adapters. The included payment and shipping services are mocks and must not be used to represent actual settlements or parcel events. Refund eligibility also lacks item-condition and return-receipt records; a reviewer must verify those facts. The application is deployable on Vercel + Render, but this change does not deploy it to production or claim that external integrations are configured.
-
-- [ ] Production HTTPS origin, trusted Vercel origin, and secure session cookie verified
-- [ ] Initial administrator and customer-scoped support/reviewer accounts provisioned
-- [ ] Independent secrets stored in secret manager; secure session cookie enabled
-- [ ] Managed PostgreSQL connectivity, migration reviewed, backup and restore rehearsed
-- [ ] LLM provider and knowledge data/model availability confirmed
-- [ ] Mock payment/shipping adapters replaced and their idempotency/failure behavior tested
-- [ ] Health/readiness, logs, alerts, ingress limits, and rollback plan verified
+ChromaDB data is local to the configured persistence directory; retain that directory on persistent storage or re-ingest documents after an instance replacement. Payment and shipping integrations remain mocks.
