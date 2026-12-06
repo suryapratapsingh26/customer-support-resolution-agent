@@ -122,8 +122,12 @@ Backend tests use isolated test databases and mock external AI/payment/shipping 
 
 ## Deployment
 
-The Vercel frontend rewrites `/api/bff/*` to the Render FastAPI service; browser requests remain same-origin. The production frontend uses `/api/bff` as its API base, so Vercel needs no backend credentials.
+The application is deployed using Vercel, Render, and PostgreSQL.
 
-Configure Render with its PostgreSQL `DATABASE_URL`, `ENVIRONMENT=production`, the exact Vercel origin in `BFF_TRUSTED_ORIGINS`, `BFF_SESSION_COOKIE_SECURE=true`, and the backend service, signing, approval, and LLM settings documented in `.env.example`. Production startup requires distinct server-side credentials and an `LLM_API_KEY`; never put these values in `VITE_*` variables. Run `alembic upgrade head` once during a controlled release before creating the initial administrator.
+- **Frontend:** React application hosted on Vercel.
+- **Backend:** FastAPI service hosted on Render.
+- **Database:** PostgreSQL hosted on Render.
 
-ChromaDB data is local to the configured persistence directory; retain that directory on persistent storage or re-ingest documents after an instance replacement. Payment and shipping integrations remain mocks.
+Vercel routes API requests to the Render backend through `/api/bff`. Production environment variables and service configuration are managed through Render. See `.env.example` for the required configuration.
+
+The application uses ChromaDB for policy retrieval and mock payment and shipping services for transaction workflows.
