@@ -7,6 +7,7 @@ export interface Ticket { id: number; customer_id: number; order_id: number | nu
 export interface OrderItem { id: number; product_name: string; quantity: number; unit_price: number }
 export interface Order { id: number; customer_id: number; status: string; items: OrderItem[] }
 export interface AgentSession { id: number; ticket_id: number; customer_id: number; status: 'active' | 'closed'; created_at: string; updated_at: string }
+export interface CustomerConversationAccess { ticket_id: number; session_id: number; expires_at: string }
 export interface AgentMessage { id: number; session_id: number; role: 'customer' | 'assistant'; content: string; created_at: string }
 export interface KnowledgeSource { id: string; document_id: string | null; document_name: string | null; category: string | null; text: string; distance: number | null }
 export interface ResolutionRecommendation { ticket_id: number; issue_category: string; issue_summary: string; customer_context_summary: string; retrieved_knowledge_sources: KnowledgeSource[]; proposed_resolution: string; explanation: string; confidence_score: number; missing_information: string[]; human_review_recommended: boolean; action_required: boolean; required_action: string | null }

@@ -1,9 +1,17 @@
 import { api } from './client'
-import type { AgentConversation, AgentExecution, AgentMessageResult, AgentSession, AuthStatus, Customer, Order, RefundApproval, RefundApprovalHistory, RefundExecutionResult, SessionStatus, Ticket, TicketContext } from '../types'
+import type { AgentConversation, AgentExecution, AgentMessageResult, AgentSession, AuthStatus, Customer, CustomerConversationAccess, Order, RefundApproval, RefundApprovalHistory, RefundExecutionResult, SessionStatus, Ticket, TicketContext } from '../types'
 
 export const supportApi = {
   authStatus: () => api.get<AuthStatus>('/auth/status'),
   login: (email: string, password: string) => api.postUnauthenticated<AuthStatus>('/auth/login', { email, password }),
+  createCustomerComplaint: (complaint: { email: string; order_id: number; subject: string; description: string }) =>
+    api.postUnauthenticated<CustomerConversationAccess>('/public/complaints', complaint),
+  customerConversation: (sessionId: number) =>
+    api.publicGet<AgentConversation>(`/public/agent-sessions/${sessionId}/messages`),
+  customerSessionStatus: (sessionId: number) =>
+    api.publicGet<SessionStatus>(`/public/agent-sessions/${sessionId}`),
+  sendCustomerMessage: (sessionId: number, content: string, key: string) =>
+    api.publicPost<AgentMessageResult>(`/public/agent-sessions/${sessionId}/messages`, { content, idempotency_key: key }),
   customers: () => api.get<Customer[]>('/customers'),
   tickets: (customerId: number) => api.get<Ticket[]>(`/tickets/customer/${customerId}`),
   ticket: (ticketId: number, customerId: number) => api.get<Ticket>(`/customers/${customerId}/tickets/${ticketId}`),

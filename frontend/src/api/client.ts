@@ -23,6 +23,14 @@ export class ApiClient {
     return this.request<T>(path, { method: 'POST', body: JSON.stringify(body) }, false, false)
   }
 
+  async publicGet<T>(path: string): Promise<T> {
+    return this.request<T>(path, { method: 'GET' }, false, false)
+  }
+
+  async publicPost<T>(path: string, body: unknown): Promise<T> {
+    return this.request<T>(path, { method: 'POST', body: JSON.stringify(body) }, false, false)
+  }
+
   private async request<T>(
     path: string, init: RequestInit, requireCsrf = true, sanitizeAuthErrors = true,
   ): Promise<T> {

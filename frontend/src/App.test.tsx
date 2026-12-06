@@ -83,6 +83,9 @@ describe('support dashboard', () => {
     fireEvent.change(screen.getByLabelText('Describe your issue'), { target: { value: 'The item arrived damaged.' } })
     fireEvent.click(screen.getByRole('button', { name: /Submit complaint/i }))
     expect(await screen.findByText('Conversation for ticket #42')).toBeInTheDocument()
+    expect(await screen.findByText('A support agent will review the damage report.')).toBeInTheDocument()
+    expect(mocks.customerConversation).toHaveBeenCalledWith(13)
+    expect(mocks.customerSessionStatus).toHaveBeenCalledWith(13)
     expect(mocks.authStatus).not.toHaveBeenCalled()
     expect(mocks.createCustomerComplaint).toHaveBeenCalledWith({
       email: 'avery@example.test', order_id: 8,

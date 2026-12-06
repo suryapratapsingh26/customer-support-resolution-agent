@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiClient, ApiError, setCsrfToken } from './client'
+import { supportApi } from './support'
 
 afterEach(() => { vi.unstubAllGlobals(); setCsrfToken(undefined) })
 
@@ -26,6 +27,55 @@ describe('same-origin BFF client', () => {
       email: 'agent@example.test', password: 'not-stored-here',
     })).resolves.toEqual({ authenticated: true })
     expect(fetchMock.mock.calls[0][1].headers.has('X-CSRF-Token')).toBe(false)
+  })
+
+  it('uses public customer conversation routes without staff CSRF state', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ messages: [] }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(new ApiClient().publicGet('/public/agent-sessions/13/messages'))
+      .resolves.toEqual({ messages: [] })
+    const [url, options] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/bff/public/agent-sessions/13/messages')
+    expect(options.headers.has('X-CSRF-Token')).toBe(false)
+  })
+
+  it('uses the backend customer complaint and conversation contracts with same-origin cookies', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        ticket_id: 42, session_id: 13, expires_at: '2099-01-01T00:00:00Z',
+      }), { status: 201 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ session: {}, messages: [] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ session: {}, current_execution: null }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ message: {}, execution: {} }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const complaint = {
+      email: 'avery@example.test', order_id: 8,
+      subject: 'Damaged item', description: 'The item arrived damaged.',
+    }
+
+    await expect(supportApi.createCustomerComplaint(complaint)).resolves.toMatchObject({
+      ticket_id: 42, session_id: 13,
+    })
+    await supportApi.customerConversation(13)
+    await supportApi.customerSessionStatus(13)
+    await supportApi.sendCustomerMessage(13, 'Please help with the damage.', 'customer-message-001')
+
+    const calls = fetchMock.mock.calls
+    expect(calls.map(([url, options]) => [url, options.method])).toEqual([
+      ['/api/bff/public/complaints', 'POST'],
+      ['/api/bff/public/agent-sessions/13/messages', 'GET'],
+      ['/api/bff/public/agent-sessions/13', 'GET'],
+      ['/api/bff/public/agent-sessions/13/messages', 'POST'],
+    ])
+    for (const [, options] of calls) {
+      expect(options.credentials).toBe('same-origin')
+      expect(options.headers.has('X-CSRF-Token')).toBe(false)
+    }
+    expect(JSON.parse(calls[0][1].body as string)).toEqual(complaint)
+    expect(JSON.parse(calls[3][1].body as string)).toEqual({
+      content: 'Please help with the damage.',
+      idempotency_key: 'customer-message-001',
+    })
   })
 
   it('sanitizes authentication failures', async () => {
